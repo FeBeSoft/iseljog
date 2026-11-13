@@ -1,0 +1,12 @@
+/target/
+**/*.rs.bk
+*.pdb
+.vs/
+.vscode/
+# essais locaux
+/_essais/
+# documents de travail (rétro-ingénierie Galaad) : jamais diffusés
+/_docs/
+*.log
+desktop.ini
+Thumbs.db

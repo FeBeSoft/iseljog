@@ -1,0 +1,365 @@
+//! Profil machine éditable (section 10.3 de la spécification) : aucune valeur machine
+//! n'est codée en dur ailleurs. Enregistré en TOML dans `%APPDATA%\FeBe\GalaadJog\profil.toml`.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::isel::{Axis, Command, ControlByte, FrameError, MAX_SPEED};
+
+/// Réglages d'un axe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxisProfile {
+    /// impulsions par mm : 40 (vis de 10 mm) ou 100 (vis de 4 mm), à mesurer
+    pub pulses_per_mm: f64,
+    /// butée logicielle basse, en mm affichés
+    pub min_mm: f64,
+    /// butée logicielle haute, en mm affichés
+    pub max_mm: f64,
+    /// inverse le sens affiché (et le sens des boutons)
+    pub inverted: bool,
+    /// vitesse de la course de référence, en impulsions par seconde
+    pub ref_speed: u32,
+}
+
+impl Default for AxisProfile {
+    fn default() -> Self {
+        Self { pulses_per_mm: 40.0, min_mm: 0.0, max_mm: 100.0, inverted: false, ref_speed: 1000 }
+    }
+}
+
+/// Couple « port, valeur » d'une écriture de sortie `@0B`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortValue {
+    pub port: u32,
+    pub value: u32,
+}
+
+/// Définition de la sortie broche (section 9.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpindleOutput {
+    pub port: u32,
+    pub on: u32,
+    pub off: u32,
+}
+
+impl SpindleOutput {
+    pub fn command(self, on: bool) -> Command {
+        Command::WriteOutput { port: self.port, value: if on { self.on } else { self.off } }
+    }
+}
+
+/// Candidats à essayer pour la broche (nom, sortie, origine de l'hypothèse).
+pub const SPINDLE_CANDIDATES: [(&str, SpindleOutput, &str); 4] = [
+    ("A", SpindleOutput { port: 2, on: 1, off: 0 }, "ancienne version de Galaad"),
+    ("B", SpindleOutput { port: 1, on: 1, off: 0 }, "journal de Galaad"),
+    ("C", SpindleOutput { port: 0, on: 3, off: 0 }, "hypothèse : masque 0x03 sur le port 0"),
+    ("D", SpindleOutput { port: 65528, on: 255, off: 0 }, "Galaad 2026, valeur « marche » à essayer"),
+];
+
+/// Ports d'entrée candidats (section 9.4).
+pub const INPUT_CANDIDATES: [u32; 6] = [0, 2, 6, 65529, 65530, 65531];
+
+/// Octet d'arrêt choisi (section 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopMode {
+    /// 253 puis repli sur 255 si `F` n'arrive pas
+    Stop253,
+    /// 255 directement, comme Galaad
+    Break255,
+}
+
+impl StopMode {
+    pub fn first_byte(self) -> ControlByte {
+        match self {
+            StopMode::Stop253 => ControlByte::Stop,
+            StopMode::Break255 => ControlByte::Break,
+        }
+    }
+}
+
+/// Profil complet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    /// dernier port COM utilisé
+    pub port: String,
+    /// 19 200 par défaut, 9 600 avec le cavalier H1 1-2
+    pub baud: u32,
+    /// état des lignes RTS et DTR (au repos chez Galaad)
+    pub rts: bool,
+    pub dtr: bool,
+    pub axes: [AxisProfile; 3],
+    /// vitesse des pas de jog, en mm/s
+    pub jog_speed: f64,
+    /// refuser tout pas qui sortirait de [min, max]
+    pub soft_limits: bool,
+    pub stop: StopMode,
+    pub spindle: SpindleOutput,
+    /// écritures de sorties envoyées après l'initialisation (Galaad envoie B1,1)
+    pub init_outputs: Vec<PortValue>,
+    /// port lu par l'écran de test des entrées
+    pub input_port: u32,
+    /// attente de l'acquittement d'une commande simple, en ms
+    pub ack_timeout_ms: u64,
+    /// attente de la réponse à `@0P`, en ms
+    pub position_timeout_ms: u64,
+    /// silence qui clôt une réponse texte sans CR, en ms
+    pub silence_ms: u64,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: "Isel CPM 2018-TS".to_owned(),
+            port: String::new(),
+            baud: 19_200,
+            rts: false,
+            dtr: false,
+            axes: [
+                AxisProfile { min_mm: 0.0, max_mm: 200.0, ..AxisProfile::default() },
+                AxisProfile { min_mm: 0.0, max_mm: 175.0, ..AxisProfile::default() },
+                AxisProfile { min_mm: -90.0, max_mm: 0.0, ..AxisProfile::default() },
+            ],
+            jog_speed: 5.0,
+            soft_limits: true,
+            stop: StopMode::Stop253,
+            spindle: SPINDLE_CANDIDATES[0].1,
+            init_outputs: Vec::new(),
+            input_port: 0,
+            ack_timeout_ms: 1500,
+            position_timeout_ms: 3000,
+            silence_ms: 150,
+        }
+    }
+}
+
+/// Pas de jog refusé avant envoi.
+#[derive(Clone, Debug, PartialEq)]
+pub enum JogError {
+    OutOfLimits { axis: Axis, target: f64, min: f64, max: f64 },
+    TooSmall,
+    Frame(FrameError),
+}
+
+impl fmt::Display for JogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            JogError::OutOfLimits { axis, target, min, max } => {
+                write!(f, "{} {target:.2} mm sortirait des butées logicielles ({min:.2} à {max:.2} mm)", axis.name())
+            }
+            JogError::TooSmall => write!(f, "pas plus petit qu'une impulsion"),
+            JogError::Frame(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl Profile {
+    pub fn axis(&self, a: Axis) -> &AxisProfile {
+        &self.axes[a.index()]
+    }
+
+    fn sign(&self, a: Axis) -> f64 {
+        if self.axis(a).inverted { -1.0 } else { 1.0 }
+    }
+
+    /// Impulsions machine vers mm affichés.
+    pub fn to_mm(&self, a: Axis, pulses: i32) -> f64 {
+        let ppm = self.axis(a).pulses_per_mm;
+        if ppm <= 0.0 { 0.0 } else { f64::from(pulses) * self.sign(a) / ppm }
+    }
+
+    /// mm affichés vers impulsions machine (arrondi au plus proche).
+    pub fn to_pulses(&self, a: Axis, mm: f64) -> i32 {
+        let v = (mm * self.sign(a) * self.axis(a).pulses_per_mm).round();
+        v.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    }
+
+    /// Vitesse de jog en impulsions par seconde pour l'axe qui bouge.
+    pub fn jog_speed_pulses(&self, a: Axis) -> u32 {
+        let v = (self.jog_speed * self.axis(a).pulses_per_mm).round();
+        v.clamp(1.0, f64::from(MAX_SPEED)) as u32
+    }
+
+    /// Commande d'un pas de jog vers la cible `target_mm` (en mm affichés).
+    ///
+    /// La cible est tenue par l'appelant en mm : le nombre d'impulsions est recalculé à
+    /// chaque pas depuis la position réelle, donc aucune dérive d'arrondi ne s'accumule.
+    pub fn jog(&self, a: Axis, current: [i32; 3], target_mm: f64) -> Result<Command, JogError> {
+        let ap = self.axis(a);
+        if self.soft_limits && (target_mm < ap.min_mm - 1e-9 || target_mm > ap.max_mm + 1e-9) {
+            return Err(JogError::OutOfLimits { axis: a, target: target_mm, min: ap.min_mm, max: ap.max_mm });
+        }
+        let delta = i64::from(self.to_pulses(a, target_mm)) - i64::from(current[a.index()]);
+        if delta == 0 {
+            return Err(JogError::TooSmall);
+        }
+        let delta = i32::try_from(delta).map_err(|_| JogError::Frame(FrameError::OutOfRange(delta)))?;
+        let mut pulses = [0i32; 3];
+        pulses[a.index()] = delta;
+        let cmd = Command::MoveRel { pulses, speed: self.jog_speed_pulses(a) };
+        cmd.encode().map_err(JogError::Frame)?;
+        Ok(cmd)
+    }
+
+    /// Durée maxi attendue d'un mouvement relatif, pour le délai d'attente.
+    pub fn motion_timeout_ms(&self, pulses: [i32; 3], speed: u32) -> u64 {
+        let longest = pulses.iter().map(|p| u64::from(p.unsigned_abs())).max().unwrap_or(0);
+        let ms = longest * 1000 / u64::from(speed.max(1));
+        ms + ms / 2 + 3000
+    }
+
+    /// Durée maxi d'une course de référence : course la plus longue / vitesse, plus 50 %.
+    pub fn reference_timeout_ms(&self) -> u64 {
+        let worst = self
+            .axes
+            .iter()
+            .map(|a| {
+                let travel = (a.max_mm - a.min_mm).abs().max(1.0) * a.pulses_per_mm.max(1.0);
+                (travel * 1000.0 / f64::from(a.ref_speed.max(1))) as u64
+            })
+            .sum::<u64>();
+        worst + worst / 2 + 5000
+    }
+
+    /// Problèmes bloquants du profil.
+    pub fn problems(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for a in Axis::ALL {
+            let ap = self.axis(a);
+            if !(ap.pulses_per_mm > 0.0 && ap.pulses_per_mm.is_finite()) {
+                v.push(format!("{} : impulsions par mm invalides", a.name()));
+            }
+            if ap.min_mm >= ap.max_mm {
+                v.push(format!("{} : butée basse supérieure ou égale à la butée haute", a.name()));
+            }
+            if ap.ref_speed == 0 || ap.ref_speed > MAX_SPEED {
+                v.push(format!("{} : vitesse de référence invalide", a.name()));
+            }
+        }
+        if !(self.jog_speed > 0.0 && self.jog_speed.is_finite()) {
+            v.push("vitesse de jog invalide".to_owned());
+        }
+        if self.baud == 0 {
+            v.push("vitesse du port invalide".to_owned());
+        }
+        v
+    }
+
+    pub fn ref_speeds(&self) -> [u32; 3] {
+        [self.axes[0].ref_speed, self.axes[1].ref_speed, self.axes[2].ref_speed]
+    }
+
+    /// Lecture du profil enregistré (profil par défaut s'il n'existe pas ou est illisible).
+    pub fn load() -> (Self, Option<String>) {
+        let path = profile_path();
+        match std::fs::read_to_string(&path) {
+            Ok(s) => match toml::from_str::<Profile>(&s) {
+                Ok(p) => (p, None),
+                Err(e) => (Self::default(), Some(format!("profil illisible ({}) : {e}", path.display()))),
+            },
+            Err(_) => (Self::default(), None),
+        }
+    }
+
+    pub fn save(&self) -> Result<PathBuf, String> {
+        let path = profile_path();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        }
+        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("{} : {e}", path.display()))?;
+        Ok(path)
+    }
+}
+
+/// Dossier des réglages et des journaux.
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default().join("FeBe").join("GalaadJog")
+}
+
+pub fn profile_path() -> PathBuf {
+    data_dir().join("profil.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jog_sans_derive_sur_1000_pas() {
+        let mut p = Profile { soft_limits: false, ..Profile::default() };
+        for ppm in [40.0, 100.0, 33.3] {
+            p.axes[0].pulses_per_mm = ppm;
+            let mut pos = [0i32; 3];
+            let mut target = 0.0;
+            for _ in 0..1000 {
+                target += 0.1;
+                match p.jog(Axis::X, pos, target) {
+                    Ok(Command::MoveRel { pulses, .. }) => pos[0] += pulses[0],
+                    Ok(other) => panic!("commande inattendue {other:?}"),
+                    Err(JogError::TooSmall) => {}
+                    Err(e) => panic!("{e}"),
+                }
+            }
+            assert!((p.to_mm(Axis::X, pos[0]) - 100.0).abs() <= 0.5 / ppm, "dérive à {ppm} imp/mm");
+        }
+    }
+
+    #[test]
+    fn butees_logicielles() {
+        let p = Profile::default();
+        assert!(matches!(p.jog(Axis::X, [0; 3], -0.1), Err(JogError::OutOfLimits { .. })));
+        assert!(matches!(p.jog(Axis::X, [0; 3], 200.1), Err(JogError::OutOfLimits { .. })));
+        assert!(p.jog(Axis::X, [0; 3], 10.0).is_ok());
+        assert!(matches!(p.jog(Axis::Z, [0; 3], 1.0), Err(JogError::OutOfLimits { .. })));
+        assert!(p.jog(Axis::Z, [0; 3], -1.0).is_ok());
+    }
+
+    #[test]
+    fn exemple_spec_et_inversion() {
+        let mut p = Profile { jog_speed: 10.0, ..Profile::default() };
+        assert_eq!(p.jog(Axis::X, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [40, 0, 0], speed: 400 }));
+        p.axes[1].inverted = true;
+        assert_eq!(p.jog(Axis::Y, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [0, -40, 0], speed: 400 }));
+        assert!((p.to_mm(Axis::Y, -40) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pas_trop_petit() {
+        let p = Profile::default();
+        assert_eq!(p.jog(Axis::X, [0; 3], 0.001), Err(JogError::TooSmall));
+    }
+
+    #[test]
+    fn profil_toml_aller_retour() {
+        let p = Profile::default();
+        let s = match toml::to_string_pretty(&p) {
+            Ok(s) => s,
+            Err(e) => panic!("{e}"),
+        };
+        let q: Profile = match toml::from_str(&s) {
+            Ok(q) => q,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(p, q);
+        assert!(p.problems().is_empty());
+        // un profil partiel garde les valeurs par défaut
+        let r: Profile = match toml::from_str("baud = 9600") {
+            Ok(r) => r,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(r.baud, 9600);
+        assert_eq!(r.axes[1].max_mm, 175.0);
+    }
+
+    #[test]
+    fn delais() {
+        let p = Profile::default();
+        assert_eq!(p.motion_timeout_ms([400, 0, 0], 200), 2000 + 1000 + 3000);
+        assert!(p.reference_timeout_ms() > 10_000);
+    }
+}
