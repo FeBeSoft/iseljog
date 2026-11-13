@@ -7,6 +7,9 @@ fermeture de l'application, pour étudier ensuite les réactions de la machine.
 Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
 Référence du protocole : `docs/reference/galaad-protocole.md` du dépôt MakerCraft.
 
+- Site et téléchargements : <http://iseljog.fe-be.fr>
+- Contact : <iseljog@fe-be.fr>
+
 > L'arrêt d'urgence physique de la machine reste la seule vraie sécurité. Le bouton
 > « Arrêt d'urgence » du logiciel ne s'y substitue jamais.
 

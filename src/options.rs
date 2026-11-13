@@ -448,7 +448,8 @@ pub fn outputs_from_text(s: &str) -> Result<Vec<PortValue>, String> {
 
 const AUTHOR: &str = "Emmanuel Firre";
 const COPYRIGHT: &str = "© 2026-11 Emmanuel Firre";
-const SITE: &str = "https://makercraft.fe-be.fr/";
+const SITE: &str = "http://iseljog.fe-be.fr/";
+const MAIL: &str = "iseljog@fe-be.fr";
 const FACEBOOK: &str = "https://www.facebook.com/FeBeSoft";
 const GITHUB: &str = "https://github.com/FeBeSoft";
 
@@ -562,14 +563,11 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                             ui.end_row();
                         }
                         ui.label(RichText::new("Contact").color(MUTED));
-                        ui.label(RichText::new("formulaire du site, bientôt").font(mono(13.0)).color(MUTED));
+                        ui.hyperlink_to(RichText::new(MAIL).font(mono(13.0)), format!("mailto:{MAIL}"));
                         ui.end_row();
                         for (k, url) in [("Site", SITE), ("Facebook", FACEBOOK), ("GitHub", GITHUB)] {
                             ui.label(RichText::new(k).color(MUTED));
-                            ui.hyperlink_to(
-                                RichText::new(url.trim_start_matches("https://").trim_start_matches("www.").trim_end_matches('/')).font(mono(13.0)),
-                                url,
-                            );
+                            ui.hyperlink_to(RichText::new(short_url(url)).font(mono(13.0)), url);
                             ui.end_row();
                         }
                     });
@@ -615,18 +613,34 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                 ui.label(RichText::new(VERSION).font(mono(13.0)));
                 ui.end_row();
                 ui.label(RichText::new("Source").color(MUTED));
-                ui.label(RichText::new("aucune").font(mono(13.0)).color(MUTED));
+                ui.hyperlink_to(RichText::new(short_url(SITE)).font(mono(13.0)), SITE);
                 ui.end_row();
             });
             ui.add_space(8.0);
             textbox(
                 ui,
-                "Tant que le site n'existe pas, les mises à jour se font à la main : remplacer isel-jog.exe par la nouvelle version (GitHub, Releases).",
+                "Les nouvelles versions sont publiées sur iseljog.fe-be.fr. La mise à jour se fait à la main : fermer Isel Jog, puis remplacer isel-jog.exe par la nouvelle version. Le profil et les fichiers de trames sont conservés.",
             );
         }
-        _ => textbox(
-            ui,
-            "Le formulaire de contact sera sur le site de MakerCraft (makercraft.fe-be.fr), pas encore en ligne. En attendant : les issues GitHub de FeBeSoft.",
-        ),
+        _ => {
+            egui::Grid::new("ab-contact").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
+                ui.label(RichText::new("Courriel").color(MUTED));
+                ui.hyperlink_to(RichText::new(MAIL).font(mono(13.0)), format!("mailto:{MAIL}"));
+                ui.end_row();
+                ui.label(RichText::new("Site").color(MUTED));
+                ui.hyperlink_to(RichText::new(short_url(SITE)).font(mono(13.0)), SITE);
+                ui.end_row();
+            });
+            ui.add_space(8.0);
+            textbox(
+                ui,
+                "Une question, un problème avec une machine Isel, ou des fichiers de trames à partager : écrivez à iseljog@fe-be.fr. Pour un défaut de fonctionnement, joignez le fichier de trames de la séance (Options, Trames) et décrivez ce que la machine a fait.",
+            );
+        }
     }
+}
+
+/// Adresse affichée sans protocole, sans « www. » ni « / » final.
+fn short_url(url: &str) -> &str {
+    url.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").trim_end_matches('/')
 }
