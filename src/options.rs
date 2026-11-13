@@ -453,7 +453,7 @@ const MAIL: &str = "iseljog@fe-be.fr";
 const FACEBOOK: &str = "https://www.facebook.com/FeBeSoft";
 const GITHUB: &str = "https://github.com/FeBeSoft";
 
-const BIO: &str = "Emmanuel Firre vit dans les Ardennes. Titulaire d'un BTS CCI, il a fondé et dirigé de 2009 à 2017 FE BE, un bureau d'études en ingénierie industrielle : conception mécanique de machines et de produits, calcul technique, maîtrise d'œuvre et suivi de chantiers. FE BE est ensuite devenue une association.
+const BIO: &str = "Emmanuel Firre vit dans les Ardennes. Titulaire d'un BTS CPI, il a fondé et dirigé de 2009 à 2017 FE BE, un bureau d'études en ingénierie industrielle : conception mécanique de machines et de produits, calcul technique, maîtrise d'œuvre et suivi de chantiers. FE BE est ensuite devenue une association.
 
 Professeur certifié de technologie (SII), il enseigne aujourd'hui en REP+ au collège Le Lac, à Sedan, après être passé notamment par les collèges de l'Argonne (Grandpré) et de Raucourt, ainsi que par d'autres établissements ardennais comme contractuel. Il y transmet aux collégiens les clés du numérique, de la modélisation et de la conception d'objets, et suit des formations sur France Université Numérique (FUN).
 
