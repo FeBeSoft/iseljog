@@ -147,7 +147,7 @@ impl Emulator {
                 self.reply(b"0");
             }
             '8' | '9' if args.is_empty() => self.reply(b"3"),
-            'V' => self.reply(b"0EMULATEUR IMC4 (Galaad Jog)\r"),
+            'V' => self.reply(b"0EMULATEUR IMC4 (Isel Jog)\r"),
             'd' => match numbers(args) {
                 Some(v) if v.len() == 3 || v.len() == 4 => {
                     for (i, s) in v.iter().take(3).enumerate() {

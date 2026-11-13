@@ -387,7 +387,7 @@ mod tests {
         assert!(logs.iter().any(|e| matches!(e, Event::Log(en) if en.dir == Dir::Tx && en.bytes == b"@07\r")));
         link.send(Command::Version, Duration::from_millis(500));
         let (_, r, _) = wait_done(&link, 2000);
-        assert_eq!(r, Ok(Reply::Text("EMULATEUR IMC4 (Galaad Jog)".to_owned())));
+        assert_eq!(r, Ok(Reply::Text("EMULATEUR IMC4 (Isel Jog)".to_owned())));
         link.send(Command::RefSpeed([20000; 3]), Duration::from_millis(500));
         let _ = wait_done(&link, 2000);
         link.send(Command::Reference(crate::isel::AxisMask::XYZ), Duration::from_secs(5));
