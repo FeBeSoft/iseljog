@@ -1187,18 +1187,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "galaad-jog"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "eframe",
- "rfd",
- "serde",
- "serialport",
- "toml",
-]
-
-[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1555,6 +1543,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1575,6 +1565,20 @@ checksum = "617ee6cf8e3f66f3b4ea67a4058564628cde41901316e19f559e14c7c72c5e7b"
 dependencies = [
  "core-foundation-sys",
  "mach2",
+]
+
+[[package]]
+name = "isel-jog"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eframe",
+ "image",
+ "rfd",
+ "serde",
+ "serialport",
+ "toml",
+ "winresource",
 ]
 
 [[package]]
@@ -4097,6 +4101,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "toml",
+ "version_check",
 ]
 
 [[package]]

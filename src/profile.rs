@@ -1,5 +1,5 @@
 //! Profil machine éditable (section 10.3 de la spécification) : aucune valeur machine
-//! n'est codée en dur ailleurs. Enregistré en TOML dans `%APPDATA%\FeBe\GalaadJog\profil.toml`.
+//! n'est codée en dur ailleurs. Enregistré en TOML dans `%APPDATA%\FeBe\IselJog\profil.toml`.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -109,6 +109,14 @@ pub struct Profile {
     pub position_timeout_ms: u64,
     /// silence qui clôt une réponse texte sans CR, en ms
     pub silence_ms: u64,
+    /// les 4 pas de jog proposés, en mm, triés
+    pub steps: Vec<f64>,
+    /// délai avant les pas répétés (bouton maintenu), en ms
+    pub repeat_ms: u64,
+    /// se connecter au démarrage si le dernier port est présent
+    pub auto_connect: bool,
+    /// noter les changements de CTS, DSR, DCD et RI dans les trames
+    pub log_lines: bool,
 }
 
 impl Default for Profile {
@@ -133,9 +141,16 @@ impl Default for Profile {
             ack_timeout_ms: 1500,
             position_timeout_ms: 3000,
             silence_ms: 150,
+            steps: DEFAULT_STEPS.to_vec(),
+            repeat_ms: 450,
+            auto_connect: false,
+            log_lines: true,
         }
     }
 }
+
+/// Pas de jog proposés par défaut, en mm.
+pub const DEFAULT_STEPS: [f64; 4] = [0.1, 1.0, 5.0, 10.0];
 
 /// Pas de jog refusé avant envoi.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,10 +258,33 @@ impl Profile {
         if !(self.jog_speed > 0.0 && self.jog_speed.is_finite()) {
             v.push("vitesse de jog invalide".to_owned());
         }
+        if self.steps.len() != 4 || self.steps.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
+            v.push("il faut 4 pas de jog positifs".to_owned());
+        }
         if self.baud == 0 {
             v.push("vitesse du port invalide".to_owned());
         }
         v
+    }
+
+    /// Remplace le pas `index` par `value` (mm), puis trie les pas.
+    /// Refuse un pas nul, plus petit qu'une impulsion sur un axe, ou déjà présent.
+    pub fn set_step(&mut self, index: usize, value: f64) -> Result<(), String> {
+        let value = (value * 1000.0).round() / 1000.0;
+        if !(value > 0.0 && value <= 100.0) {
+            return Err("entre 0,001 et 100 mm".to_owned());
+        }
+        let ppm = self.axes.iter().map(|a| a.pulses_per_mm).fold(f64::INFINITY, f64::min);
+        if (value * ppm).round() < 1.0 {
+            return Err(format!("plus petit qu'une impulsion ({:.3} mm)", 1.0 / ppm));
+        }
+        if self.steps.iter().enumerate().any(|(i, s)| i != index && (s - value).abs() < 1e-9) {
+            return Err("ce pas existe déjà".to_owned());
+        }
+        let slot = self.steps.get_mut(index).ok_or_else(|| "pas inconnu".to_owned())?;
+        *slot = value;
+        self.steps.sort_by(f64::total_cmp);
+        Ok(())
     }
 
     pub fn ref_speeds(&self) -> [u32; 3] {
@@ -278,7 +316,7 @@ impl Profile {
 
 /// Dossier des réglages et des journaux.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default().join("FeBe").join("GalaadJog")
+    std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_default().join("FeBe").join("IselJog")
 }
 
 pub fn profile_path() -> PathBuf {
@@ -354,6 +392,17 @@ mod tests {
         };
         assert_eq!(r.baud, 9600);
         assert_eq!(r.axes[1].max_mm, 175.0);
+    }
+
+    #[test]
+    fn pas_modifiables_et_tries() {
+        let mut p = Profile::default();
+        assert_eq!(p.set_step(3, 2.5), Ok(()));
+        assert_eq!(p.steps, vec![0.1, 1.0, 2.5, 5.0]);
+        assert!(p.set_step(0, 5.0).is_err());
+        assert!(p.set_step(0, 0.01).is_err());
+        assert!(p.set_step(0, -1.0).is_err());
+        assert!(p.set_step(9, 3.0).is_err());
     }
 
     #[test]

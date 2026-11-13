@@ -1,18 +1,18 @@
 [package]
-name = "galaad-jog"
+name = "isel-jog"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
-description = "Galaad Jog : pilotage manuel de la fraiseuse Isel CPM 2018 (contrôleur IMC4) par le port série, avec journal de toutes les trames"
-authors = ["FeBe"]
+description = "Isel Jog : pilotage manuel des fraiseuses Isel à contrôleur IMC4 par le port série, avec l'enregistrement de toutes les trames"
+authors = ["Emmanuel Firre (FeBe)"]
 
 [lib]
-name = "galaad_jog"
+name = "isel_jog"
 path = "src/lib.rs"
 
 [[bin]]
-name = "galaad-jog"
+name = "isel-jog"
 path = "src/main.rs"
 
 [dependencies]
@@ -23,6 +23,12 @@ serialport = { version = "4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# décodage des images intégrées (À propos, vue de la machine)
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[build-dependencies]
+# icône et version dans le .exe Windows
+winresource = "0.1"
 
 [lints.rust]
 unsafe_code = "forbid"

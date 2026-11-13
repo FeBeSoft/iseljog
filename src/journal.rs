@@ -1,7 +1,7 @@
 //! Journal des trames : chaque octet émis et reçu, horodaté à la milliseconde
 //! (format inspiré de `Galaad.xon` : `HH:MM:SS,mmm S> trame` / `R< réponse`).
 //!
-//! Tout est écrit au fil de l'eau dans un fichier de `%APPDATA%\FeBe\GalaadJog\journaux`,
+//! Tout est écrit au fil de l'eau dans un fichier de `%APPDATA%\FeBe\IselJog\trames`,
 //! pour qu'aucune capture ne soit perdue, même si l'application est fermée brutalement.
 
 use std::collections::VecDeque;
@@ -113,7 +113,7 @@ impl Journal {
         match result {
             Ok(f) => {
                 let mut w = BufWriter::new(f);
-                let _ = writeln!(w, "# Galaad Jog - journal des trames");
+                let _ = writeln!(w, "# Isel Jog - enregistrement des trames");
                 let _ = writeln!(w, "# {header}");
                 let _ = writeln!(w, "# S> émis vers la machine, R< reçu, L: lignes de contrôle, -- message, !! avertissement");
                 self.file = Some((path, w));
@@ -165,7 +165,7 @@ impl Journal {
     /// Enregistre les lignes affichées dans un fichier choisi par l'opérateur.
     pub fn save_as(&self, path: &Path) -> std::io::Result<()> {
         let mut w = BufWriter::new(File::create(path)?);
-        writeln!(w, "# Galaad Jog - journal des trames (extrait)")?;
+        writeln!(w, "# Isel Jog - enregistrement des trames (extrait)")?;
         for e in &self.entries {
             writeln!(w, "{}", e.file_line())?;
         }
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn journal_borne_et_fichier() {
-        let dir = std::env::temp_dir().join(format!("galaad-jog-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("isel-jog-test-{}", std::process::id()));
         let mut j = Journal::new(3);
         j.start_file(&dir, "test");
         for i in 0..5u8 {
