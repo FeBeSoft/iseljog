@@ -448,18 +448,33 @@ pub fn outputs_from_text(s: &str) -> Result<Vec<PortValue>, String> {
 
 const AUTHOR: &str = "Emmanuel Firre";
 const COPYRIGHT: &str = "© 2026-11 Emmanuel Firre";
-const SITE: &str = "http://iseljog.fe-be.fr/";
+const SITE: &str = "https://iseljog.fe-be.fr/";
 const MAIL: &str = "iseljog@fe-be.fr";
-const FACEBOOK: &str = "https://www.facebook.com/FeBeSoft";
-const GITHUB: &str = "https://github.com/FeBeSoft";
+/// Bio de l'auteur commune à tous les logiciels FeBe (`H:\_src\_commun\auteur\bio.txt`,
+/// reprise à la compilation par build.rs).
+const BIO_COMMUNE: &str = include_str!(concat!(env!("OUT_DIR"), "/bio.txt"));
+/// Phrase propre à Isel Jog, affichée après la bio commune.
+const BIO_ISEL_JOG: &str = "Isel Jog est né d'un besoin concret : piloter sa fraiseuse Isel CPM 2018 sous Windows 11, quand la suite Galaad ne s'y installe plus, et comprendre ses réactions trame par trame.";
+/// Liens communs FeBe (`H:\_src\_commun\liens\liens.txt`), affichés après le site du logiciel.
+const LIENS_COMMUNS: &str = include_str!(concat!(env!("OUT_DIR"), "/liens.txt"));
 
-const BIO: &str = "Emmanuel Firre vit dans les Ardennes. Titulaire d'un BTS CPI, il a fondé et dirigé de 2009 à 2017 FE BE, un bureau d'études en ingénierie industrielle : conception mécanique de machines et de produits, calcul technique, maîtrise d'œuvre et suivi de chantiers. FE BE est ensuite devenue une association.
+/// Liens de l'À propos, dans l'ordre : site du logiciel, puis liens communs FeBe.
+fn links() -> Vec<(&'static str, &'static str)> {
+    let mut v = vec![("Site", SITE)];
+    v.extend(
+        LIENS_COMMUNS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split_once('|'))
+            .map(|(k, url)| (k.trim(), url.trim())),
+    );
+    v
+}
 
-Professeur certifié de technologie (SII), il enseigne aujourd'hui en REP+ au collège Le Lac, à Sedan, après être passé notamment par les collèges de l'Argonne (Grandpré) et de Raucourt, ainsi que par d'autres établissements ardennais comme contractuel. Il y transmet aux collégiens les clés du numérique, de la modélisation et de la conception d'objets, et suit des formations sur France Université Numérique (FUN).
-
-Guitariste depuis plus de 27 ans, amateur de rock, de hard rock et de metal (Dream Theater, Iron Maiden, Trust, Ange, Incubus), il a connu la scène, notamment avec Morrighan.
-
-Passionné d'électronique et de fabrication, il conçoit ses machines de A à Z. Isel Jog est né de là : piloter sa fraiseuse Isel CPM 2018 sous Windows 11, quand la suite Galaad ne s'y installe plus, et comprendre ses réactions trame par trame.";
+fn bio() -> String {
+    format!("{}\n\n{BIO_ISEL_JOG}", BIO_COMMUNE.trim_end())
+}
 
 const THANKS: &str = "Merci à tous ceux dont le travail a rendu Isel Jog possible :
 
@@ -565,7 +580,7 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                         ui.label(RichText::new("Contact").color(MUTED));
                         ui.hyperlink_to(RichText::new(MAIL).font(mono(13.0)), format!("mailto:{MAIL}"));
                         ui.end_row();
-                        for (k, url) in [("Site", SITE), ("Facebook", FACEBOOK), ("GitHub", GITHUB)] {
+                        for (k, url) in links() {
                             ui.label(RichText::new(k).color(MUTED));
                             ui.hyperlink_to(RichText::new(short_url(url)).font(mono(13.0)), url);
                             ui.end_row();
@@ -579,7 +594,7 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                     ui.add(egui::Image::new(ph).fit_to_exact_size(vec2(120.0, 126.0)).corner_radius(12));
                     ui.add_space(8.0);
                 }
-                ui.vertical(|ui| textbox(ui, BIO));
+                ui.vertical(|ui| textbox(ui, &bio()));
             });
         }
         1 => textbox(ui, THANKS),
@@ -643,4 +658,16 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
 /// Adresse affichée sans protocole, sans « www. » ni « / » final.
 fn short_url(url: &str) -> &str {
     url.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").trim_end_matches('/')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liens_dans_l_ordre() {
+        let l: Vec<&str> = links().iter().map(|(k, _)| *k).collect();
+        assert_eq!(l, ["Site", "FeBe", "Patreon", "Facebook"]);
+        assert!(links().iter().all(|(_, u)| u.starts_with("https://")));
+    }
 }
