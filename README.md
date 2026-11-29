@@ -44,6 +44,11 @@ Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
 - Soutien / Support : [Patreon FeBeSoft](https://www.patreon.com/c/FeBeSoft) (le logiciel est
   et restera gratuit / the software is and will remain free)
 
+> [!CAUTION]
+> **Câble série à 3 fils SEULEMENT (TX, RX, masse)** : un câble complet peut abîmer
+> l'adaptateur USB-série et l'ordinateur. Voir [Câble série : 3 fils seulement](#câble-série--3-fils-seulement).
+
+> [!WARNING]
 > L'arrêt d'urgence physique de la machine reste la seule vraie sécurité. Le bouton
 > « Arrêt d'urgence » du logiciel ne s'y substitue jamais.
 
@@ -63,11 +68,18 @@ qui permet de faire progresser le logiciel. Rien n'est envoyé automatiquement.
 
 ## Câble série : 3 fils seulement
 
-Utilisez un câble à 3 fils : TX, RX et masse (broches 2, 3 et 5 côté prise DB9 de
-l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches
-d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension dans
-l'adaptateur USB-série et jusqu'à l'ordinateur. L'adaptateur doit sortir de vrais niveaux
-RS-232 (pas un modèle TTL).
+> [!CAUTION]
+> **ATTENTION, DANGER POUR LE MATÉRIEL : câble série à 3 fils SEULEMENT.**
+>
+> Utilisez un câble à 3 fils : TX, RX et masse (broches 2, 3 et 5 côté prise DB9 de
+> l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches
+> d'alimentation pour des accessoires : **un câble complet pourrait envoyer cette tension dans
+> l'adaptateur USB-série et jusqu'à l'ordinateur.**
+>
+> L'adaptateur doit sortir de vrais niveaux **RS-232** (pas un modèle TTL).
+>
+> *Use a 3-wire serial cable only (TX, RX, ground): some Isel connectors also carry power pins
+> that could damage the USB-serial adapter and the computer. Use a true RS-232 adapter, not TTL.*
 
 ## La fenêtre
 
