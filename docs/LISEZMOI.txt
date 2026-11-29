@@ -1,0 +1,50 @@
+Isel Jog - version test 0.1.0 bêta
+===================================
+
+Pilotage manuel des fraiseuses Isel à contrôleur IMC4 (Isel CPM 2018-TS) par un cordon
+USB-série, avec l'enregistrement de toutes les trames échangées avec la machine.
+Windows 10 / 11, 64 bits. Logiciel libre et gratuit (licence GPL-3.0, fichier LICENSE).
+
+Contenu du zip
+--------------
+- isel-jog.exe : l'application, à lancer directement (aucune installation)
+- fiches-essais-isel-jog.pdf : les 26 essais de mise en route, à imprimer (A4 paysage)
+- LISEZMOI.txt : ce fichier
+- LICENSE : la licence GPL-3.0
+
+L'exécutable n'est pas encore signé : si Windows SmartScreen affiche un avertissement,
+cliquer sur « Informations complémentaires », puis « Exécuter quand même ».
+
+Avant de brancher la machine
+----------------------------
+1. Câble série à 3 fils SEULEMENT : TX, RX et masse (broches 2, 3 et 5 côté DB9 de
+   l'ordinateur). Sur certaines machines Isel, le connecteur porte aussi des broches
+   d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension
+   dans l'adaptateur USB-série et jusqu'à l'ordinateur.
+2. Adaptateur USB-série RS-232 (pas TTL). Puce FTDI conseillée, latency timer à 1 ms.
+3. Premiers essais à petits pas, vitesse réduite (5 mm/s), capot fermé, main sur l'arrêt
+   d'urgence. L'arrêt d'urgence physique reste la seule vraie sécurité.
+
+Machines supportées
+-------------------
+- Isel CPM 2018-TS (IMC4) : en cours de test.
+- Autres machines Isel à contrôleur IMC4 : devraient fonctionner, sans garantie tant
+  qu'elles n'ont pas été essayées.
+
+Vos fichiers de trames nous intéressent
+---------------------------------------
+Isel Jog écoute le port série et enregistre tout ce qui y passe, de l'ouverture à la
+fermeture, dans %APPDATA%\FeBe\IselJog\trames\. Avec une autre machine, ou si quelque chose
+ne se passe pas comme prévu, envoyez le fichier de la séance à iseljog@fe-be.fr, avec le
+modèle de la machine et ce qu'elle a fait. Rien n'est envoyé automatiquement.
+
+Données personnelles
+--------------------
+Isel Jog ne fait aucune connexion réseau. Réglages et trames restent sur votre ordinateur.
+
+Contact et suivi
+----------------
+- Site : https://iseljog.fe-be.fr
+- Courriel : iseljog@fe-be.fr
+- Code source : https://github.com/FeBeSoft/iseljog
+- Soutien : https://www.patreon.com/c/FeBeSoft (le logiciel est et restera gratuit)

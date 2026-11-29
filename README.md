@@ -1,14 +1,48 @@
-# Isel Jog
+<p align="center">
+  <img src="images/icone.png" alt="Isel Jog" width="128">
+</p>
 
-Pilotage manuel des fraiseuses **Isel à contrôleur IMC4** (Isel CPM 2018-TS) par un cordon
-USB-série. **Toutes les trames** émises et reçues sont enregistrées, de l'ouverture à la
-fermeture de l'application, pour étudier ensuite les réactions de la machine.
+<h1 align="center">Isel Jog</h1>
+
+<p align="center">
+  <b>Déplacement manuel et capture des échanges série pour les fraiseuses Isel à contrôleur IMC4.</b><br>
+  <i>Manual jog and serial traffic capture for Isel milling machines with an IMC4 controller.</i>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/statut-version%20test%200.1.0%20b%C3%AAta-orange" alt="Statut : version test 0.1.0 bêta">
+  <img src="https://img.shields.io/badge/Rust-egui-blue" alt="Rust / egui">
+  <img src="https://img.shields.io/badge/licence-GPL--3.0-green" alt="GPL-3.0">
+</p>
+
+<p align="center">
+  <img src="images/banniere.jpg" alt="Isel Jog" width="800">
+</p>
+
+## Présentation / Overview
+
+Isel Jog pilote une fraiseuse Isel à contrôleur IMC4 (Isel CPM 2018-TS) reliée par un cordon
+USB-série :
+
+- déplacement des axes X, Y, Z avec des pas de 0,1 / 1 / 5 / 10 mm ;
+- origine pièce, positions pièce et machine affichées ;
+- **toutes les trames** émises et reçues sont enregistrées, de l'ouverture à la fermeture de
+  l'application, pour étudier ensuite les réactions de la machine.
+
+*Isel Jog drives an Isel milling machine with an IMC4 controller over USB-serial: X/Y/Z jog
+with selectable steps, work origin, and recording of all serial frames in both directions.
+The interface is in French.*
+
+<p align="center">
+  <img src="images/capture.png" alt="Capture d'Isel Jog" width="800">
+</p>
 
 Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
-Référence du protocole : `docs/reference/galaad-protocole.md` du dépôt MakerCraft.
 
 - Site et téléchargements : <https://iseljog.fe-be.fr>
 - Contact : <iseljog@fe-be.fr>
+- Soutien / Support : [Patreon FeBeSoft](https://www.patreon.com/c/FeBeSoft) (le logiciel est
+  et restera gratuit / the software is and will remain free)
 
 > L'arrêt d'urgence physique de la machine reste la seule vraie sécurité. Le bouton
 > « Arrêt d'urgence » du logiciel ne s'y substitue jamais.
@@ -70,7 +104,7 @@ RS-232 (pas un modèle TTL).
    à une vis de 4 mm. Corriger dans Options, machine, Axes.
 6. Si un pas est refusé dans le bon sens, inverser les butées de l'axe.
 
-Le plan complet des essais est à la section 15 de la spécification.
+Le plan complet des essais (26 essais, à imprimer) est dans `docs/essais/`.
 
 ## Compiler
 
@@ -95,5 +129,21 @@ Pour les captures d'écran automatiques : `ISEL_JOG_TAILLE=1180x760` (taille de 
 | `src/emulator.rs` | émulateur IMC4, pour les tests automatiques seulement |
 | `src/main.rs` | fenêtre principale |
 | `src/widgets.rs`, `src/view.rs`, `src/options.rs` | éléments graphiques, vue de la machine, Options |
+| `src/texte_lie.rs` | texte avec liens intégrés, commun aux logiciels FeBe |
 
-`isel.rs` n'a aucune entrée-sortie : il pourra rejoindre MakerCraft (`protocol_galaad`) tel quel.
+`isel.rs` n'a aucune entrée-sortie : il pourra rejoindre MakerCraft tel quel.
+
+## Remerciements / Credits
+
+Merci à tous ceux dont le travail a rendu Isel Jog possible / Thanks to everyone whose work
+made Isel Jog possible:
+
+- isel Germany AG, pour la documentation publique de ses contrôleurs et de la CPM
+- AxeMotion et la communauté [LinuxCNC](https://github.com/LinuxCNC/linuxcnc), qui documentent
+  encore les cartes IMC4
+- les équipes de Rust, d'[egui / eframe](https://github.com/emilk/egui) et de
+  [serialport-rs](https://github.com/serialport/serialport-rs)
+
+---
+
+<p align="center">Un projet <a href="https://fe-be.fr">FeBe</a> - logiciels libres pour makers</p>
