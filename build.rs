@@ -18,6 +18,7 @@ fn commun(rel: &str, nom: &str) {
 fn main() {
     commun("auteur/bio.txt", "bio.txt");
     commun("liens/liens.txt", "liens.txt");
+    commun("rgpd/rgpd.txt", "rgpd.txt");
     let icon = "icons/isel_jog.ico";
     println!("cargo:rerun-if-changed={icon}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

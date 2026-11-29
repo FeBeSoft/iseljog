@@ -13,6 +13,28 @@ Référence du protocole : `docs/reference/galaad-protocole.md` du dépôt Maker
 > L'arrêt d'urgence physique de la machine reste la seule vraie sécurité. Le bouton
 > « Arrêt d'urgence » du logiciel ne s'y substitue jamais.
 
+## Machines supportées
+
+| Machine | Contrôleur | État |
+| --- | --- | --- |
+| Isel CPM 2018-TS | IMC4 | en cours de test |
+
+D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles
+n'ont pas été essayées.
+
+Isel Jog écoute le port série et enregistre tout ce qui y passe (voir « Fichiers »). Avec une
+autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fichier de trames
+de la séance à <iseljog@fe-be.fr>, avec le modèle de la machine et ce qu'elle a fait : c'est ce
+qui permet de faire progresser le logiciel. Rien n'est envoyé automatiquement.
+
+## Câble série : 3 fils seulement
+
+Utilisez un câble à 3 fils : TX, RX et masse (broches 2, 3 et 5 côté prise DB9 de
+l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches
+d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension dans
+l'adaptateur USB-série et jusqu'à l'ordinateur. L'adaptateur doit sortir de vrais niveaux
+RS-232 (pas un modèle TTL).
+
 ## La fenêtre
 
 - **En haut** : port COM et « Connecter », état de la liaison, enregistrement des trames
@@ -40,7 +62,7 @@ Référence du protocole : `docs/reference/galaad-protocole.md` du dépôt Maker
 
 ## Premier essai sur la machine
 
-1. Vérifier que le cordon sort de vrais niveaux RS-232 (prise DB9).
+1. Vérifier le câble : 3 fils seulement, adaptateur RS-232 et non TTL (voir plus haut).
 2. Machine sous tension, capot fermé, broche arrêtée, main sur l'arrêt d'urgence.
 3. Choisir le port COM, « Connecter », puis « Initialiser » : la réponse doit être `0`.
 4. « Zéro machine ».

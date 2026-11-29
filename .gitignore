@@ -10,3 +10,6 @@
 *.log
 desktop.ini
 Thumbs.db
+# site web (publié à part) et sauvegardes
+/__www/
+/icons/_bak/

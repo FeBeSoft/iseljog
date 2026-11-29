@@ -45,7 +45,7 @@ impl Page {
             Page::General => &["Démarrage", "Pas"],
             Page::Trames => &["Enregistrement"],
             Page::Machine => &["Axes", "Mouvements", "Broche", "Liaison série"],
-            Page::About => &["Auteur", "Remerciements", "Droits d'auteur", "Sources", "Mises à jour", "Contact"],
+            Page::About => &["Auteur", "Machines supportées", "Remerciements", "Droits d'auteur", "Sources", "Mises à jour", "Confidentialité (RGPD)", "Contact"],
         }
     }
 }
@@ -476,6 +476,25 @@ fn bio() -> String {
     format!("{}\n\n{BIO_ISEL_JOG}", BIO_COMMUNE.trim_end())
 }
 
+/// Déclaration RGPD commune à tous les logiciels FeBe (`H:\_src\_commun\rgpd\rgpd.txt`,
+/// reprise à la compilation par build.rs).
+const RGPD_COMMUN: &str = include_str!(concat!(env!("OUT_DIR"), "/rgpd.txt"));
+/// Ce que fait Isel Jog en particulier, affiché après la déclaration commune.
+const RGPD_ISEL_JOG: &str = "Isel Jog en particulier : il ne fait aucune connexion réseau. Il dialogue uniquement avec la fraiseuse par le port série (COM) de votre ordinateur. Le profil de la machine et les fichiers de trames sont enregistrés sur votre ordinateur, là où vous les placez, et ne quittent votre ordinateur que si vous les envoyez vous-même. Il n'y a pas de vérification automatique des mises à jour : elles se font à la main depuis iseljog.fe-be.fr.";
+
+fn rgpd() -> String {
+    format!("{}\n\n{RGPD_ISEL_JOG}", RGPD_COMMUN.trim_end())
+}
+
+/// Machines connues : (machine, contrôleur, état des essais).
+const MACHINES: &[(&str, &str, &str)] = &[("Isel CPM 2018-TS", "IMC4", "En cours de test")];
+
+const MACHINES_TEXTE: &str = "Isel Jog est prévu pour les fraiseuses Isel à contrôleur IMC4. Pour l'instant, seule la CPM 2018-TS est en cours de test. D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles n'ont pas été essayées.
+
+Câble : utilisez un câble série à 3 fils seulement (TX, RX et masse ; broches 2, 3 et 5 côté prise DB9 de l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension dans l'adaptateur USB-série et jusqu'à l'ordinateur. L'adaptateur doit être un vrai RS-232, pas un modèle TTL.
+
+Isel Jog écoute le port série et enregistre tout ce qui y passe : chaque trame émise et reçue, de l'ouverture à la fermeture du logiciel (Options, Trames). Ces fichiers sont très utiles pour faire progresser Isel Jog. Avec une autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fichier de trames de la séance à iseljog@fe-be.fr, avec le modèle de la machine et ce qu'elle a fait. Rien n'est envoyé automatiquement : c'est vous qui choisissez d'envoyer le fichier.";
+
 const THANKS: &str = "Merci à tous ceux dont le travail a rendu Isel Jog possible :
 
 • isel Germany AG, pour la documentation publique de ses contrôleurs et de la CPM ;
@@ -541,6 +560,18 @@ fn textbox(ui: &mut Ui, text: &str) {
     );
 }
 
+/// Comme `textbox`, avec liens intégrés `[libellé](adresse)` (bio commune).
+fn textbox_lie(ui: &mut Ui, text: &str) {
+    Frame::new().fill(crate::widgets::BG).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(14, 12)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            let style = crate::texte_lie::Style { taille: Some(13.5), couleur: Some(MUTED), couleur_lien: Some(BLUE), interligne: Some(21.0) };
+            crate::texte_lie::afficher(ui, text, style);
+        },
+    );
+}
+
 fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
     match tab {
         0 => {
@@ -594,12 +625,28 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                     ui.add(egui::Image::new(ph).fit_to_exact_size(vec2(120.0, 126.0)).corner_radius(12));
                     ui.add_space(8.0);
                 }
-                ui.vertical(|ui| textbox(ui, &bio()));
+                ui.vertical(|ui| textbox_lie(ui, &bio()));
             });
         }
-        1 => textbox(ui, THANKS),
-        2 => textbox(ui, RIGHTS),
-        3 => {
+        1 => {
+            egui::Grid::new("ab-machines").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+                for k in ["Machine", "Contrôleur", "État"] {
+                    ui.label(RichText::new(k).color(MUTED));
+                }
+                ui.end_row();
+                for (m, c, e) in MACHINES {
+                    ui.label(RichText::new(*m).font(bold(14.0)).color(TEXT));
+                    ui.label(RichText::new(*c).font(mono(13.0)).color(TEXT));
+                    ui.label(RichText::new(*e).color(TEXT));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            textbox(ui, MACHINES_TEXTE);
+        }
+        2 => textbox(ui, THANKS),
+        3 => textbox(ui, RIGHTS),
+        4 => {
             for (t, d, url) in SOURCES {
                 Frame::new()
                     .fill(crate::widgets::BG)
@@ -622,7 +669,7 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                 ui.add_space(6.0);
             }
         }
-        4 => {
+        5 => {
             egui::Grid::new("ab-maj").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
                 ui.label(RichText::new("Isel Jog").color(MUTED));
                 ui.label(RichText::new(VERSION).font(mono(13.0)));
@@ -637,6 +684,7 @@ fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
                 "Les nouvelles versions sont publiées sur iseljog.fe-be.fr. La mise à jour se fait à la main : fermer Isel Jog, puis remplacer isel-jog.exe par la nouvelle version. Le profil et les fichiers de trames sont conservés.",
             );
         }
+        6 => textbox(ui, &rgpd()),
         _ => {
             egui::Grid::new("ab-contact").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
                 ui.label(RichText::new("Courriel").color(MUTED));
