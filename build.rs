@@ -1,24 +1,11 @@
-//! Intègre l'icône et les informations de version dans l'exécutable Windows.
+//! Intègre l'icône et les informations de version dans l'exécutable Windows, et prépare l'À propos
+//! commun aux logiciels FeBe (fichiers communs et versions des bibliothèques, build_commun.rs).
 //! Sans outil de ressources (rc.exe absent), le build continue avec un simple avertissement.
 
-/// Copie un fichier de `H:\_src\_commun` dans `OUT_DIR`, ou sa copie de secours `assets/`
-/// quand le dossier commun est absent (dépôt cloné seul).
-fn commun(rel: &str, nom: &str) {
-    let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let commun = manifest.join("..").join("_commun").join(rel);
-    let secours = manifest.join("assets").join(nom);
-    let src = if commun.exists() { commun } else { secours };
-    println!("cargo:rerun-if-changed={}", src.display());
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default()).join(nom);
-    if let Err(e) = std::fs::copy(&src, &out) {
-        panic!("{} introuvable : {e}", src.display());
-    }
-}
+include!("build_commun.rs");
 
 fn main() {
-    commun("auteur/bio.txt", "bio.txt");
-    commun("liens/liens.txt", "liens.txt");
-    commun("rgpd/rgpd.txt", "rgpd.txt");
+    a_propos_commun("../_commun", "assets", "Cargo.lock", &["eframe", "egui", "serialport", "serde", "toml", "chrono", "rfd", "image"]);
     let icon = "icons/isel_jog.ico";
     println!("cargo:rerun-if-changed={icon}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -28,7 +15,7 @@ fn main() {
     res.set_icon(icon)
         .set("ProductName", "Isel Jog")
         .set("FileDescription", "Isel Jog - pilotage manuel des fraiseuses Isel IMC4")
-        .set("LegalCopyright", "(c) 2026-11 Emmanuel Firre - GPL-3.0-or-later");
+        .set("LegalCopyright", "(c) 2026 Emmanuel Firre - GPL-3.0-or-later");
     if let Err(e) = res.compile() {
         println!("cargo:warning=icône non intégrée : {e}");
     }

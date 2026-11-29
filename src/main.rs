@@ -8,6 +8,8 @@
 // pas de console noire derrière la fenêtre (sauf en debug, pour voir les messages)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod a_propos;
+mod about;
 mod options;
 mod texte_lie;
 mod view;
@@ -33,8 +35,6 @@ use options::{AboutImages, Options, Page, VERSION};
 use widgets::*;
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/isel_jog-256.png");
-const ABOUT_JPG: &[u8] = include_bytes!("../assets/about.jpg");
-const PHOTO_JPG: &[u8] = include_bytes!("../assets/auteur.jpg");
 const CPM_JPG: &[u8] = include_bytes!("../assets/cpm2018.jpg");
 
 /// Taille mini de la fenêtre : tout tient sans barre de défilement.
@@ -102,7 +102,6 @@ struct StepEdit {
 struct Textures {
     grad: TextureHandle,
     icon: Option<TextureHandle>,
-    about: Option<TextureHandle>,
     photo: Option<TextureHandle>,
     cpm: Option<TextureHandle>,
 }
@@ -831,7 +830,8 @@ impl App {
         let g_file = (!narrow).then(|| p0.layout_no_wrap(file.clone(), mono(12.0), TEXT));
         let g_bytes = p0.layout_no_wrap(bytes, regular(12.0), MUTED);
         let w = 4.0 + 28.0 + 10.0 + 8.0 + 8.0 + g_state.size().x + g_file.as_ref().map_or(0.0, |g| 10.0 + g.size().x) + 10.0 + g_bytes.size().x + 14.0;
-        let (r, hover) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+        // toute la pastille ouvre le dossier des trames ; le bouton pause (posé par-dessus) garde son rôle
+        let (r, hover) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
         let p = ui.painter();
         p.rect_filled(r, CornerRadius::same(18), bg);
         p.rect_stroke(r, CornerRadius::same(18), Stroke::new(1.0, alpha(c, 0.5)), StrokeKind::Inside);
@@ -857,11 +857,18 @@ impl App {
         if resp.on_hover_text(if paused { "Reprendre l'enregistrement" } else { "Mettre l'enregistrement en pause" }).clicked() {
             acts.push(Act::PauseRec);
         }
-        hover.on_hover_text(match (&self.journal.file_error, self.journal.file_path()) {
-            (Some(e), _) => e.clone(),
-            (None, Some(p)) => format!("Toutes les trames émises et reçues : {}", p.display()),
-            (None, None) => String::new(),
-        });
+        let open = hover
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(match (&self.journal.file_error, self.journal.file_path()) {
+                (Some(e), _) => format!("{e}\nClic : ouvrir le dossier des trames"),
+                (None, Some(p)) => format!("Toutes les trames émises et reçues : {}\nClic : ouvrir le dossier des trames", p.display()),
+                (None, None) => "Clic : ouvrir le dossier des trames".to_owned(),
+            })
+            .clicked();
+        if open {
+            let dir = self.journal.file_path().and_then(Path::parent).map_or_else(|| data_dir().join("trames"), Path::to_path_buf);
+            open_folder(&dir);
+        }
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
@@ -1492,8 +1499,7 @@ impl eframe::App for App {
             self.tex = Some(Textures {
                 grad: gradient_texture(&ctx),
                 icon: load_image(&ctx, "icone", ICON_PNG),
-                about: load_image(&ctx, "a-propos", ABOUT_JPG),
-                photo: load_image(&ctx, "auteur", PHOTO_JPG),
+                photo: load_image(&ctx, "auteur", a_propos::AUTEUR_JPG),
                 cpm: load_image(&ctx, "cpm2018", CPM_JPG),
             });
         }
@@ -1535,7 +1541,7 @@ impl eframe::App for App {
         }
         self.step_popup(&ctx);
         if let Some(mut opt) = self.options.take() {
-            let imgs = self.tex.as_ref().map(|t| AboutImages { banner: t.about.as_ref(), icon: t.icon.as_ref(), photo: t.photo.as_ref() });
+            let imgs = self.tex.as_ref().map(|t| AboutImages { icon: t.icon.as_ref(), photo: t.photo.as_ref() });
             let grad = self.tex.as_ref().map(|t| t.grad.id()).unwrap_or_default();
             let action = match imgs {
                 Some(imgs) => opt.show(&ctx, grad, &imgs),

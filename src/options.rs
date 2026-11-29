@@ -8,7 +8,7 @@ use eframe::egui::{
 use isel_jog::isel::Axis;
 use isel_jog::profile::{PortValue, Profile, SPINDLE_CANDIDATES, StopMode, data_dir};
 
-use crate::widgets::{BLUE, Icon, LINE, MUTED, NAV, OutlineButton, PANEL, PANEL2, TEXT, VIOLET, alpha, bold, mono, regular, toggle};
+use crate::widgets::{BLUE, Icon, LINE, MUTED, NAV, OutlineButton, PANEL, PANEL2, TEXT, VIOLET, alpha, bold, regular, toggle};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -45,7 +45,8 @@ impl Page {
             Page::General => &["Démarrage", "Pas"],
             Page::Trames => &["Enregistrement"],
             Page::Machine => &["Axes", "Mouvements", "Broche", "Liaison série"],
-            Page::About => &["Auteur", "Machines supportées", "Remerciements", "Droits d'auteur", "Sources", "Mises à jour", "Confidentialité (RGPD)", "Contact"],
+            // règle FeBe du 15/11/2026 : onglets du module commun
+            Page::About => &crate::a_propos::ONGLETS,
         }
     }
 }
@@ -68,7 +69,6 @@ pub enum Action {
 
 /// Images de l'« À propos ».
 pub struct AboutImages<'a> {
-    pub banner: Option<&'a TextureHandle>,
     pub icon: Option<&'a TextureHandle>,
     pub photo: Option<&'a TextureHandle>,
 }
@@ -154,24 +154,43 @@ impl Options {
                 p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 0, se: 12 }, NAV);
                 p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, LINE));
                 let by = foot.center().y - 17.0;
-                if (OutlineButton { radius: 8, font: bold(14.0), ..OutlineButton::new("Rétablir les valeurs par défaut") })
-                    .show(ui, egui::Rect::from_min_size(pos2(foot.left() + 16.0, by), vec2(270.0, 34.0)), grad)
-                    .clicked()
+                // À propos : pages en lecture seule, un seul bouton (comme MakerCraft) ; les réglages
+                // modifiés dans les autres pages avant d'arriver ici sont appliqués
+                let about = self.page == Page::About;
+                if about
+                    && (OutlineButton { radius: 8, selected: true, ..OutlineButton::new("Fermer") })
+                        .show(ui, egui::Rect::from_min_size(pos2(foot.right() - 126.0, by), vec2(110.0, 34.0)), grad)
+                        .clicked()
+                {
+                    action = match outputs_from_text(&self.outputs_text) {
+                        Ok(o) => {
+                            self.draft.init_outputs = o;
+                            if self.draft.problems().is_empty() { Action::Apply(Box::new(self.draft.clone())) } else { Action::Close }
+                        }
+                        Err(_) => Action::Close,
+                    };
+                }
+                if !about
+                    && (OutlineButton { radius: 8, font: bold(14.0), ..OutlineButton::new("Rétablir les valeurs par défaut") })
+                        .show(ui, egui::Rect::from_min_size(pos2(foot.left() + 16.0, by), vec2(270.0, 34.0)), grad)
+                        .clicked()
                 {
                     let (name, port) = (self.draft.name.clone(), self.draft.port.clone());
                     self.draft = Profile { name, port, ..Profile::default() };
                     self.outputs_text = outputs_to_text(&self.draft.init_outputs);
                     self.spindle_choice = 0;
                 }
-                if (OutlineButton { radius: 8, ..OutlineButton::new("Annuler") })
-                    .show(ui, egui::Rect::from_min_size(pos2(foot.right() - 236.0, by), vec2(100.0, 34.0)), grad)
-                    .clicked()
+                if !about
+                    && (OutlineButton { radius: 8, ..OutlineButton::new("Annuler") })
+                        .show(ui, egui::Rect::from_min_size(pos2(foot.right() - 236.0, by), vec2(100.0, 34.0)), grad)
+                        .clicked()
                 {
                     action = Action::Close;
                 }
-                if (OutlineButton { radius: 8, selected: true, ..OutlineButton::new("Appliquer") })
-                    .show(ui, egui::Rect::from_min_size(pos2(foot.right() - 126.0, by), vec2(110.0, 34.0)), grad)
-                    .clicked()
+                if !about
+                    && (OutlineButton { radius: 8, selected: true, ..OutlineButton::new("Appliquer") })
+                        .show(ui, egui::Rect::from_min_size(pos2(foot.right() - 126.0, by), vec2(110.0, 34.0)), grad)
+                        .clicked()
                 {
                     match outputs_from_text(&self.outputs_text) {
                         Ok(o) => {
@@ -212,7 +231,8 @@ impl Options {
         // onglets
         let tabs = self.page.tabs();
         if tabs.len() > 1 {
-            ui.horizontal(|ui| {
+            // passe à la ligne si la fenêtre est trop étroite pour tous les onglets
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, t) in tabs.iter().enumerate() {
                     let on = self.tab == i;
@@ -231,7 +251,12 @@ impl Options {
             let r = ui.available_rect_before_wrap();
             ui.painter().line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.top())], Stroke::new(1.0, LINE));
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        if self.page == Page::About {
+            // À propos commun aux logiciels FeBe : chaque onglet gère son défilement
+            crate::about::afficher(ui, self.tab, imgs.icon, imgs.photo);
+            return;
+        }
         ScrollArea::vertical().id_salt(("opt-corps", self.page as u8, self.tab)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 12.0);
             match (self.page, self.tab) {
@@ -284,7 +309,7 @@ impl Options {
                 }
                 (Page::Machine, 2) => self.spindle(ui),
                 (Page::Machine, _) => self.serial(ui),
-                (Page::About, t) => about(ui, t, imgs),
+                (Page::About, _) => {} // affiché plus haut
             }
             for pb in self.draft.problems() {
                 ui.label(RichText::new(pb).color(crate::widgets::BAD));
@@ -445,277 +470,16 @@ pub fn outputs_from_text(s: &str) -> Result<Vec<PortValue>, String> {
 }
 
 // ------------------------------------------------------------------ À propos
-
-const AUTHOR: &str = "Emmanuel Firre";
-const COPYRIGHT: &str = "© 2026-11 Emmanuel Firre";
-const SITE: &str = "https://iseljog.fe-be.fr/";
-const MAIL: &str = "iseljog@fe-be.fr";
-/// Bio de l'auteur commune à tous les logiciels FeBe (`H:\_src\_commun\auteur\bio.txt`,
-/// reprise à la compilation par build.rs).
-const BIO_COMMUNE: &str = include_str!(concat!(env!("OUT_DIR"), "/bio.txt"));
-/// Phrase propre à Isel Jog, affichée après la bio commune.
-const BIO_ISEL_JOG: &str = "Isel Jog est né d'un besoin concret : piloter sa fraiseuse Isel CPM 2018 sous Windows 11, quand la suite Galaad ne s'y installe plus, et comprendre ses réactions trame par trame.";
-/// Liens communs FeBe (`H:\_src\_commun\liens\liens.txt`), affichés après le site du logiciel.
-const LIENS_COMMUNS: &str = include_str!(concat!(env!("OUT_DIR"), "/liens.txt"));
-
-/// Liens de l'À propos, dans l'ordre : site du logiciel, puis liens communs FeBe.
-fn links() -> Vec<(&'static str, &'static str)> {
-    let mut v = vec![("Site", SITE)];
-    v.extend(
-        LIENS_COMMUNS
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|l| l.split_once('|'))
-            .map(|(k, url)| (k.trim(), url.trim())),
-    );
-    v
-}
-
-fn bio() -> String {
-    format!("{}\n\n{BIO_ISEL_JOG}", BIO_COMMUNE.trim_end())
-}
-
-/// Déclaration RGPD commune à tous les logiciels FeBe (`H:\_src\_commun\rgpd\rgpd.txt`,
-/// reprise à la compilation par build.rs).
-const RGPD_COMMUN: &str = include_str!(concat!(env!("OUT_DIR"), "/rgpd.txt"));
-/// Ce que fait Isel Jog en particulier, affiché après la déclaration commune.
-const RGPD_ISEL_JOG: &str = "Isel Jog en particulier : il ne fait aucune connexion réseau. Il dialogue uniquement avec la fraiseuse par le port série (COM) de votre ordinateur. Le profil de la machine et les fichiers de trames sont enregistrés sur votre ordinateur, là où vous les placez, et ne quittent votre ordinateur que si vous les envoyez vous-même. Il n'y a pas de vérification automatique des mises à jour : elles se font à la main depuis iseljog.fe-be.fr.";
-
-fn rgpd() -> String {
-    format!("{}\n\n{RGPD_ISEL_JOG}", RGPD_COMMUN.trim_end())
-}
-
-/// Machines connues : (machine, contrôleur, état des essais).
-const MACHINES: &[(&str, &str, &str)] = &[("Isel CPM 2018-TS", "IMC4", "En cours de test")];
-
-const MACHINES_TEXTE: &str = "Isel Jog est prévu pour les fraiseuses Isel à contrôleur IMC4. Pour l'instant, seule la CPM 2018-TS est en cours de test. D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles n'ont pas été essayées.
-
-Câble : utilisez un câble série à 3 fils seulement (TX, RX et masse ; broches 2, 3 et 5 côté prise DB9 de l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension dans l'adaptateur USB-série et jusqu'à l'ordinateur. L'adaptateur doit être un vrai RS-232, pas un modèle TTL.
-
-Isel Jog écoute le port série et enregistre tout ce qui y passe : chaque trame émise et reçue, de l'ouverture à la fermeture du logiciel (Options, Trames). Ces fichiers sont très utiles pour faire progresser Isel Jog. Avec une autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fichier de trames de la séance à iseljog@fe-be.fr, avec le modèle de la machine et ce qu'elle a fait. Rien n'est envoyé automatiquement : c'est vous qui choisissez d'envoyer le fichier.";
-
-const THANKS: &str = "Merci à tous ceux dont le travail a rendu Isel Jog possible :
-
-• isel Germany AG, pour la documentation publique de ses contrôleurs et de la CPM ;
-• AxeMotion et la communauté LinuxCNC, qui documentent encore les cartes IMC4 ;
-• les équipes de Rust, d'egui / eframe et de la bibliothèque serialport ;
-• les utilisateurs de Galaad qui gardent ces machines en service dans les collèges et les ateliers.
-
-Et merci à vous d'utiliser Isel Jog : vos fichiers de trames aident à comprendre d'autres machines Isel.";
-
-const RIGHTS: &str = "Isel Jog
-© 2026-11 Emmanuel Firre
-
-Ce programme est un logiciel libre : vous pouvez le redistribuer et/ou le modifier selon les termes de la Licence publique générale GNU (GPL) publiée par la Free Software Foundation, version 3 de la licence ou (à votre choix) toute version ultérieure.
-
-Ce programme est distribué dans l'espoir qu'il sera utile, mais SANS AUCUNE GARANTIE, sans même la garantie implicite de QUALITÉ MARCHANDE ou d'ADÉQUATION À UN USAGE PARTICULIER. Le texte complet de la licence est dans le fichier LICENSE fourni avec le programme.
-
-En pratique, la GPL-3 impose à toute personne qui redistribue Isel Jog, modifié ou non :
-• de conserver les mentions de droits d'auteur (donc le nom de l'auteur) et la licence ;
-• de fournir le code source, y compris de ses modifications, sous la même licence ;
-• d'indiquer clairement qu'une version a été modifiée.
-
-Marques : Isel appartient à isel Germany AG, Galaad à son éditeur. Isel Jog n'est affilié à aucun des deux ni approuvé par eux ; le dialogue avec le contrôleur IMC4 s'appuie sur la documentation publique d'Isel et sur l'observation des échanges série, à des fins d'interopérabilité.
-
-Composants tiers (licences compatibles avec la GPL-3) :
-• egui, eframe - MIT / Apache-2.0
-• serialport - MPL-2.0
-• serde, toml, chrono, image, rfd - MIT / Apache-2.0";
-
-const SOURCES: [(&str, &str, &str); 8] = [
-    ("Guide de programmation iMC-M / iMC-S8", "Jeu d'instructions ASCII des contrôleurs Isel (PDF)", "https://isel.com/hu/mwdownloads/download/link/id/4248"),
-    (
-        "isel-CNC Operating System 5.x",
-        "Manuel logiciel, codes d'erreur et caractères de contrôle (PDF)",
-        "https://wikis.mit.edu/confluence/download/attachments/74208605/Operating%20system%205x%20English.pdf?api=v2",
-    ),
-    (
-        "Notice de la CPM",
-        "Utilisation et maintenance de la CPM (PDF)",
-        "https://slms-discourse.s3.dualstack.eu-west-2.amazonaws.com/original/2X/d/dda4f22e3b2c2622744a60dacd31f18acc299e83.pdf",
-    ),
-    (
-        "CPM Booster Card",
-        "Carte de remplacement de l'IMC4 (AxeMotion)",
-        "https://silo.tips/download/cpm-booster-card-retrofit-card-for-isel-imc4-controllers-user-s-guide",
-    ),
-    (
-        "Forum LinuxCNC",
-        "Carte IMC4 des CPM et liaison série",
-        "https://forum.linuxcnc.org/27-driver-boards/53141-linuxcnc-communicate-via-serial-port-to-existing-hardware",
-    ),
-    ("egui", "Bibliothèque d'interface", "https://github.com/emilk/egui"),
-    ("serialport-rs", "Accès au port COM", "https://github.com/serialport/serialport-rs"),
-    ("Rust", "Langage de l'application", "https://www.rust-lang.org/"),
-];
-
-fn textbox(ui: &mut Ui, text: &str) {
-    Frame::new().fill(crate::widgets::BG).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(14, 12)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(text).size(13.5).color(MUTED).line_height(Some(21.0))).wrap());
-        },
-    );
-}
-
-/// Comme `textbox`, avec liens intégrés `[libellé](adresse)` (bio commune).
-fn textbox_lie(ui: &mut Ui, text: &str) {
-    Frame::new().fill(crate::widgets::BG).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(14, 12)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            let style = crate::texte_lie::Style { taille: Some(13.5), couleur: Some(MUTED), couleur_lien: Some(BLUE), interligne: Some(21.0) };
-            crate::texte_lie::afficher(ui, text, style);
-        },
-    );
-}
-
-fn about(ui: &mut Ui, tab: usize, imgs: &AboutImages<'_>) {
-    match tab {
-        0 => {
-            if let Some(b) = imgs.banner {
-                let w = ui.available_width();
-                let h = (w / 3.4).min(220.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-                // recadrage « cover » centré
-                let [iw, ih] = b.size();
-                let img_ratio = iw as f32 / ih.max(1) as f32;
-                let box_ratio = w / h;
-                let uv = if img_ratio > box_ratio {
-                    let f = box_ratio / img_ratio;
-                    egui::Rect::from_min_max(pos2((1.0 - f) / 2.0, 0.0), pos2((1.0 + f) / 2.0, 1.0))
-                } else {
-                    let f = img_ratio / box_ratio;
-                    egui::Rect::from_min_max(pos2(0.0, (1.0 - f) / 2.0), pos2(1.0, (1.0 + f) / 2.0))
-                };
-                ui.painter().add(egui::epaint::RectShape::filled(r, CornerRadius::same(12), Color32::WHITE).with_texture(b.id(), uv));
-                ui.add_space(10.0);
-            }
-            ui.horizontal_top(|ui| {
-                if let Some(ic) = imgs.icon {
-                    ui.add(egui::Image::new(ic).fit_to_exact_size(vec2(96.0, 96.0)).corner_radius(18));
-                }
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Isel Jog").font(bold(24.0)).color(TEXT));
-                    ui.label(RichText::new(format!("Pilotage manuel des fraiseuses Isel à contrôleur IMC4 · version {VERSION}")).color(MUTED));
-                    ui.add_space(6.0);
-                    egui::Grid::new("ab-kv").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
-                        for (k, v) in [("Auteur", AUTHOR), ("Droits", COPYRIGHT), ("Licence", "GPL-3.0 ou ultérieure"), ("Suite", "MakerCraft")] {
-                            ui.label(RichText::new(k).color(MUTED));
-                            ui.label(RichText::new(v).font(mono(13.0)).color(TEXT));
-                            ui.end_row();
-                        }
-                        ui.label(RichText::new("Contact").color(MUTED));
-                        ui.hyperlink_to(RichText::new(MAIL).font(mono(13.0)), format!("mailto:{MAIL}"));
-                        ui.end_row();
-                        for (k, url) in links() {
-                            ui.label(RichText::new(k).color(MUTED));
-                            ui.hyperlink_to(RichText::new(short_url(url)).font(mono(13.0)), url);
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            ui.add_space(10.0);
-            ui.horizontal_top(|ui| {
-                if let Some(ph) = imgs.photo {
-                    ui.add(egui::Image::new(ph).fit_to_exact_size(vec2(120.0, 126.0)).corner_radius(12));
-                    ui.add_space(8.0);
-                }
-                ui.vertical(|ui| textbox_lie(ui, &bio()));
-            });
-        }
-        1 => {
-            egui::Grid::new("ab-machines").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
-                for k in ["Machine", "Contrôleur", "État"] {
-                    ui.label(RichText::new(k).color(MUTED));
-                }
-                ui.end_row();
-                for (m, c, e) in MACHINES {
-                    ui.label(RichText::new(*m).font(bold(14.0)).color(TEXT));
-                    ui.label(RichText::new(*c).font(mono(13.0)).color(TEXT));
-                    ui.label(RichText::new(*e).color(TEXT));
-                    ui.end_row();
-                }
-            });
-            ui.add_space(8.0);
-            textbox(ui, MACHINES_TEXTE);
-        }
-        2 => textbox(ui, THANKS),
-        3 => textbox(ui, RIGHTS),
-        4 => {
-            for (t, d, url) in SOURCES {
-                Frame::new()
-                    .fill(crate::widgets::BG)
-                    .stroke(Stroke::new(1.0, LINE))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(t).font(bold(14.0)).color(TEXT));
-                                ui.label(RichText::new(d).size(12.5).color(MUTED));
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let host = url.split('/').nth(2).unwrap_or(url);
-                                ui.hyperlink_to(RichText::new(host).font(mono(12.5)), url);
-                            });
-                        });
-                    });
-                ui.add_space(6.0);
-            }
-        }
-        5 => {
-            egui::Grid::new("ab-maj").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
-                ui.label(RichText::new("Isel Jog").color(MUTED));
-                ui.label(RichText::new(VERSION).font(mono(13.0)));
-                ui.end_row();
-                ui.label(RichText::new("Source").color(MUTED));
-                ui.hyperlink_to(RichText::new(short_url(SITE)).font(mono(13.0)), SITE);
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            textbox(
-                ui,
-                "Les nouvelles versions sont publiées sur iseljog.fe-be.fr. La mise à jour se fait à la main : fermer Isel Jog, puis remplacer isel-jog.exe par la nouvelle version. Le profil et les fichiers de trames sont conservés.",
-            );
-        }
-        6 => textbox(ui, &rgpd()),
-        _ => {
-            egui::Grid::new("ab-contact").num_columns(2).spacing([16.0, 5.0]).show(ui, |ui| {
-                ui.label(RichText::new("Courriel").color(MUTED));
-                ui.hyperlink_to(RichText::new(MAIL).font(mono(13.0)), format!("mailto:{MAIL}"));
-                ui.end_row();
-                ui.label(RichText::new("Site").color(MUTED));
-                ui.hyperlink_to(RichText::new(short_url(SITE)).font(mono(13.0)), SITE);
-                ui.end_row();
-            });
-            ui.add_space(8.0);
-            textbox(
-                ui,
-                "Une question, un problème avec une machine Isel, ou des fichiers de trames à partager : écrivez à iseljog@fe-be.fr. Pour un défaut de fonctionnement, joignez le fichier de trames de la séance (Options, Trames) et décrivez ce que la machine a fait.",
-            );
-        }
-    }
-}
-
-/// Adresse affichée sans protocole, sans « www. » ni « / » final.
-fn short_url(url: &str) -> &str {
-    url.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.").trim_end_matches('/')
-}
+// Affichage commun aux logiciels FeBe : a_propos.rs (copie de H:\_src\_commun\rust) ;
+// textes propres à Isel Jog : about.rs.
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn liens_dans_l_ordre() {
-        let l: Vec<&str> = links().iter().map(|(k, _)| *k).collect();
-        assert_eq!(l, ["Site", "FeBe", "Patreon", "Facebook"]);
-        assert!(links().iter().all(|(_, u)| u.starts_with("https://")));
+    fn a_propos_selon_la_regle_febe() {
+        assert_eq!(Page::About.tabs(), crate::a_propos::ONGLETS);
+        assert!(Page::ALL.iter().all(|p| !p.tabs().is_empty()));
     }
 }
