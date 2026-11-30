@@ -45,8 +45,8 @@ Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
   et restera gratuit / the software is and will remain free)
 
 > [!CAUTION]
-> **Câble série à 3 fils SEULEMENT (TX, RX, masse)** : un câble complet peut abîmer
-> l'adaptateur USB-série et l'ordinateur. Voir [Câble série : 3 fils seulement](#câble-série--3-fils-seulement).
+> **Câble série Isel à 3 fils, brochage spécial** : masse sur la broche 1 côté machine.
+> Jamais de câble série standard. Voir [Câble série : brochage Isel](#câble-série--brochage-isel).
 
 > [!WARNING]
 > L'arrêt d'urgence physique de la machine reste la seule vraie sécurité. Le bouton
@@ -66,20 +66,37 @@ autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fich
 de la séance à <iseljog@fe-be.fr>, avec le modèle de la machine et ce qu'elle a fait : c'est ce
 qui permet de faire progresser le logiciel. Rien n'est envoyé automatiquement.
 
-## Câble série : 3 fils seulement
+## Câble série : brochage Isel
 
 > [!CAUTION]
-> **ATTENTION, DANGER POUR LE MATÉRIEL : câble série à 3 fils SEULEMENT.**
+> **ATTENTION, DANGER POUR LE MATÉRIEL : jamais de câble série standard.**
 >
-> Utilisez un câble à 3 fils : TX, RX et masse (broches 2, 3 et 5 côté prise DB9 de
-> l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches
-> d'alimentation pour des accessoires : **un câble complet pourrait envoyer cette tension dans
-> l'adaptateur USB-série et jusqu'à l'ordinateur.**
+> Le câble Isel n'a que 3 fils, avec un brochage propre à Isel (manuel de la CPM, chapitre
+> 7.2.1). **La masse est sur la broche 1 côté machine** : un câble 3 fils ordinaire
+> (2-3, 3-2, 5-5) ne relie pas la masse et met la broche 5 de la machine sur la masse de
+> l'ordinateur.
 >
 > L'adaptateur doit sortir de vrais niveaux **RS-232** (pas un modèle TTL).
 >
-> *Use a 3-wire serial cable only (TX, RX, ground): some Isel connectors also carry power pins
-> that could damage the USB-serial adapter and the computer. Use a true RS-232 adapter, not TTL.*
+> *Never use a standard serial cable. The Isel cable has 3 wires with an Isel-specific pinout:
+> ground is on pin 1 on the machine side. Use a true RS-232 adapter, not TTL.*
+
+![Câble série Isel CPM 2018 - 3 fils](images/cable-serie-isel-cpm2018.png)
+
+| Fil | Côté machine | Côté ordinateur (DB9 femelle) | Rôle |
+| --- | --- | --- | --- |
+| vert | 1 | 5 | masse |
+| blanc | 2 | 3 | ordinateur vers machine |
+| marron | 3 | 2 | machine vers ordinateur |
+| - | 5 | rien | rôle inconnu : ne rien y relier |
+| pont | - | 4 avec 6 | DTR et DSR |
+| pont | - | 7 avec 8 | RTS et CTS |
+
+La tresse de blindage relie les capots des deux connecteurs. Avant de souder, se fier aux
+numéros moulés sur chaque connecteur : la numérotation s'inverse côté soudures.
+
+Débit : 19200 bauds par défaut sur la CPM (cavalier H1 de la carte ouvert), 9600 bauds avec
+un cavalier entre ses broches 1 et 2. Le réglage est lu à la mise sous tension.
 
 ## La fenêtre
 
@@ -108,7 +125,8 @@ qui permet de faire progresser le logiciel. Rien n'est envoyé automatiquement.
 
 ## Premier essai sur la machine
 
-1. Vérifier le câble : 3 fils seulement, adaptateur RS-232 et non TTL (voir plus haut).
+1. Vérifier le câble : brochage Isel (masse broche 1 côté machine), adaptateur RS-232 et non
+   TTL, débit conforme au cavalier H1 (voir plus haut).
 2. Machine sous tension, capot fermé, broche arrêtée, main sur l'arrêt d'urgence.
 3. Choisir le port COM, « Connecter », puis « Initialiser » : la réponse doit être `0`.
 4. « Zéro machine ».

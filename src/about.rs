@@ -28,7 +28,7 @@ pub const MACHINES: &[(&str, &str, &str)] = &[("Isel CPM 2018-TS", "IMC4", "En c
 
 pub const MACHINES_TEXTE: &str = "D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles n'ont pas été essayées.
 
-Câble : utilisez un câble série à 3 fils seulement (TX, RX et masse ; broches 2, 3 et 5 côté prise DB9 de l'ordinateur). Sur certaines machines Isel, le connecteur série porte aussi des broches d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension dans l'adaptateur USB-série et jusqu'à l'ordinateur. L'adaptateur doit être un vrai RS-232, pas un modèle TTL.
+Câble : jamais de câble série standard. Le câble Isel n'a que 3 fils, avec un brochage propre à Isel : machine 1 (masse) vers ordinateur 5, machine 2 vers ordinateur 3, machine 3 vers ordinateur 2, rien sur la broche 5 de la machine, ponts 4-6 et 7-8 côté ordinateur. Un câble 3 fils ordinaire ne relie pas la masse. L'adaptateur doit être un vrai RS-232, pas un modèle TTL. Schéma sur iseljog.fe-be.fr.
 
 Isel Jog écoute le port série et enregistre tout ce qui y passe (Options, Trames). Avec une autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fichier de trames de la séance à iseljog@fe-be.fr, avec le modèle de la machine et ce qu'elle a fait. Rien n'est envoyé automatiquement.";
 

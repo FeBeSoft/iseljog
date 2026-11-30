@@ -17,11 +17,18 @@ cliquer sur « Informations complémentaires », puis « Exécuter quand même �
 
 Avant de brancher la machine
 ----------------------------
-1. Câble série à 3 fils SEULEMENT : TX, RX et masse (broches 2, 3 et 5 côté DB9 de
-   l'ordinateur). Sur certaines machines Isel, le connecteur porte aussi des broches
-   d'alimentation pour des accessoires : un câble complet pourrait envoyer cette tension
-   dans l'adaptateur USB-série et jusqu'à l'ordinateur.
+1. Câble série Isel à 3 fils, JAMAIS de câble série standard. Brochage Isel (manuel de
+   la CPM, chapitre 7.2.1), côté machine vers côté ordinateur (DB9 femelle) :
+     machine 1 (masse) -> ordinateur 5
+     machine 2         -> ordinateur 3 (ordinateur vers machine)
+     machine 3         -> ordinateur 2 (machine vers ordinateur)
+     rien sur la broche 5 de la machine
+     côté ordinateur seulement : ponts 4-6 et 7-8
+   La masse est sur la broche 1 côté machine : un câble 3 fils ordinaire (2-3, 3-2, 5-5)
+   ne relie pas la masse et met la broche 5 de la machine sur la masse de l'ordinateur.
+   Schéma : https://github.com/FeBeSoft/iseljog#câble-série--brochage-isel
 2. Adaptateur USB-série RS-232 (pas TTL). Puce FTDI conseillée, latency timer à 1 ms.
+   Débit : 19200 bauds par défaut sur la CPM, 9600 si le cavalier H1 1-2 est posé.
 3. Premiers essais à petits pas, vitesse réduite (5 mm/s), capot fermé, main sur l'arrêt
    d'urgence. L'arrêt d'urgence physique reste la seule vraie sécurité.
 
