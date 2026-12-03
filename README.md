@@ -56,7 +56,7 @@ Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
 
 | Machine | Contrôleur | État |
 | --- | --- | --- |
-| Isel CPM 2018-TS | IMC4 | en cours de test |
+| Isel CPM 2018-TS | IMC4 V2.1 (1997) | liaison, prises d'origine, déplacements 3 axes et broche validés le 03/12/2026 ; essais complets en cours |
 
 D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles
 n'ont pas été essayées.
@@ -97,6 +97,21 @@ numéros moulés sur chaque connecteur : la numérotation s'inverse côté soudu
 
 Débit : 19200 bauds par défaut sur la CPM (cavalier H1 de la carte ouvert), 9600 bauds avec
 un cavalier entre ses broches 1 et 2. Le réglage est lu à la mise sous tension.
+
+### Adaptateur USB-série
+
+Il faut un adaptateur à **puce FTDI** qui sort de **vrais niveaux RS-232** (environ ±5 à ±12 V).
+
+- **Adaptateur testé** avec la CPM 2018-TS : DTECH DT-5011, puce FTDI FT232RL et transceiver
+  SP213 ([fiche Amazon, ASIN B09LTTWMZR](https://www.amazon.fr/dp/B09LTTWMZR)). Sa DB9 mâle se
+  branche sur la fiche rouge « PC/AT » du câble Isel. Pilote FTDI officiel (Windows Update),
+  latency timer réglé à 1 ms dans le Gestionnaire de périphériques.
+- Un adaptateur à puce CH340 essayé sur la même machine ne sortait pas de vrais niveaux RS-232 :
+  la machine ne recevait rien. Les utilisateurs de Charlyrobot rapportent aussi des liaisons
+  instables avec ces câbles.
+
+Pour vérifier un adaptateur : port ouvert dans Isel Jog, la broche 3 de sa DB9 (TX) doit être
+nettement négative par rapport à la broche 5 (masse).
 
 ## La fenêtre
 
