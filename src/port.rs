@@ -37,8 +37,20 @@ pub struct SerialSettings {
     pub dtr: bool,
 }
 
+/// Délai de lecture : court, pour surveiller le port sans bloquer la liaison.
+const READ_TIMEOUT: Duration = Duration::from_millis(5);
+
+/// Délai d'écriture d'une trame : 10 bits par octet au débit du port, plus une marge de 100 ms.
+/// Le délai court de lecture ne doit jamais couper une écriture (une trame `@0A` de 30 octets
+/// met 16 ms à partir à 19 200 bauds).
+pub fn write_timeout(len: usize, baud: u32) -> Duration {
+    let bits = len as u64 * 10;
+    Duration::from_millis(bits * 1000 / u64::from(baud.max(1)) + 1 + 100)
+}
+
 pub struct SerialPortIo {
     name: String,
+    baud: u32,
     port: Box<dyn serialport::SerialPort>,
 }
 
@@ -50,14 +62,14 @@ impl SerialPortIo {
             .parity(serialport::Parity::None)
             .stop_bits(serialport::StopBits::One)
             .flow_control(serialport::FlowControl::None)
-            .timeout(Duration::from_millis(5))
+            .timeout(READ_TIMEOUT)
             .open()
             .map_err(|e| format!("{} : {e}", s.name))?;
         port.write_request_to_send(s.rts).map_err(|e| format!("RTS : {e}"))?;
         port.write_data_terminal_ready(s.dtr).map_err(|e| format!("DTR : {e}"))?;
         // vider ce qui traînait dans le tampon du pilote
         let _ = port.clear(serialport::ClearBuffer::All);
-        Ok(Self { name: format!("{} à {} bauds, 8N1, RTS={} DTR={}", s.name, s.baud, u8::from(s.rts), u8::from(s.dtr)), port })
+        Ok(Self { baud: s.baud, name: format!("{} à {} bauds, 8N1, RTS={} DTR={}", s.name, s.baud, u8::from(s.rts), u8::from(s.dtr)), port })
     }
 }
 
@@ -67,8 +79,11 @@ impl Port for SerialPortIo {
     }
 
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        self.port.write_all(data)?;
-        self.port.flush()
+        self.port.set_timeout(write_timeout(data.len(), self.baud)).map_err(io::Error::other)?;
+        let result = self.port.write_all(data).and_then(|()| self.port.flush());
+        // le délai court revient dans tous les cas, sinon les lectures bloqueraient
+        let restore = self.port.set_timeout(READ_TIMEOUT).map_err(io::Error::other);
+        result.and(restore)
     }
 
     fn read_some(&mut self, buf: &mut [u8]) -> io::Result<usize> {

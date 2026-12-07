@@ -121,11 +121,17 @@ nettement négative par rapport à la broche 5 (masse).
   (mm et impulsions). X0, Y0, Z0 et XYZ 0 fixent l'origine pièce (`@0n`).
 - **Déplacement manuel** : 4 pas (clic droit sur un pas pour le modifier, les pas restent
   triés), pavé X / Y avec le retour à l'origine pièce au centre, Z+ / Z-, broche (marche,
-  arrêt, autorisation), vitesse en mm/s. Bouton maintenu : pas répétés, un seul en vol.
+  arrêt, autorisation), vitesse en mm/s. Bouton maintenu : pas répétés, un seul en vol ;
+  la répétition s'arrête à la première réponse autre que `0`, jusqu'au relâchement du bouton.
 - **Barre d'outils** : Initialiser (`@07 @0V @0d`), Zéro machine (`@0R4 @0R2 @0R1`),
-  Lire position (`@0P`), Déblocage (`@0T1`), Test E/S (sorties broche, entrées).
+  Lire position (`@0P`), Déblocage (`@0T1` : pas de 1 mm, 10 mm de course maxi par axe, un
+  sens qui répond `2` est refusé ensuite), Test E/S (sorties broche, entrées).
+- **Messages de la machine** : le code `2` cite le fin de course, l'arrêt d'urgence, la touche
+  STOP et le capot ; un `9` reçu sans commande est la remise sous tension (refaire Initialiser
+  et le zéro machine) ; une commande qui revient telle quelle signale un câble rebouclé.
 - **Vue de la machine** : la CPM 2018 et une flèche sur la pièce qui bouge (la broche pour X
-  et Z, la table pour Y), avec le trièdre de la pièce.
+  et Z, la table pour Y), avec le trièdre direct de la pièce (Y vers le fond). Sur la CPM,
+  l'axe Y est inversé par défaut : Y+ éloigne l'outil de l'opérateur.
 - **Arrêt d'urgence** (ou touche Échap) : octet 253, attente de `F`, repli sur 255 comme
   Galaad, puis broche coupée et position relue.
 - **Options** : Général, Trames, réglages de la machine (axes, mouvements, broche, liaison
@@ -161,6 +167,9 @@ cargo test
 
 Pour les captures d'écran automatiques : `ISEL_JOG_TAILLE=1180x760` (taille de départ) et
 `ISEL_JOG_ECRAN=options|apropos|test-es|pas` (fenêtre ouverte au démarrage).
+Pour essayer sans machine : `ISEL_JOG_EMULATEUR=1` (« Connecter » ouvre l'émulateur au lieu du
+port), `ISEL_JOG_EMULATEUR=9` (remise sous tension simulée 5 s après) ou
+`ISEL_JOG_EMULATEUR=echo` (câble rebouclé).
 
 ## Organisation
 
@@ -171,7 +180,7 @@ Pour les captures d'écran automatiques : `ISEL_JOG_TAILLE=1180x760` (taille de 
 | `src/journal.rs` | enregistrement horodaté des trames |
 | `src/port.rs` | port série |
 | `src/link.rs` | fil de liaison : une commande à la fois, enregistrement, séquence d'arrêt |
-| `src/emulator.rs` | émulateur IMC4, pour les tests automatiques seulement |
+| `src/emulator.rs` | émulateur IMC4, pour les tests automatiques et les essais sans machine |
 | `src/main.rs` | fenêtre principale |
 | `src/widgets.rs`, `src/view.rs`, `src/options.rs` | éléments graphiques, vue de la machine, Options |
 | `src/texte_lie.rs` | texte avec liens intégrés, commun aux logiciels FeBe |

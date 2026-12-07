@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 
-use crate::isel::{CR, Command, ControlByte, FrameError, Reply, ReplyParser};
+use crate::isel::{CR, Command, ControlByte, ErrorCode, FrameError, Reply, ReplyParser};
 use crate::journal::{Dir, Entry};
 use crate::port::{InputLines, Port};
 use crate::profile::StopMode;
@@ -43,6 +43,10 @@ pub enum LinkError {
     Stopped,
     Frame(FrameError),
     Io(String),
+    /// écriture inachevée : la commande a pu partir tronquée, la suite n'est pas envoyée
+    Write(String),
+    /// les octets envoyés sont revenus tels quels : bouclage, pas de contrôleur
+    Echo,
 }
 
 impl std::fmt::Display for LinkError {
@@ -52,6 +56,11 @@ impl std::fmt::Display for LinkError {
             LinkError::Stopped => write!(f, "interrompue par l'arrêt"),
             LinkError::Frame(e) => write!(f, "trame refusée : {e}"),
             LinkError::Io(e) => write!(f, "erreur du port : {e}"),
+            LinkError::Write(e) => write!(f, "écriture inachevée ({e}) : la commande a pu partir tronquée, rien d'autre n'est envoyé"),
+            LinkError::Echo => write!(
+                f,
+                "la commande est revenue telle quelle (écho) : le port reboucle TX sur RX (adaptateur seul, cavalier de test, câble non relié à la machine) ; aucune machine ne répond"
+            ),
         }
     }
 }
@@ -69,6 +78,8 @@ pub enum Event {
         used_break: bool,
     },
     Closed(Option<String>),
+    /// octets arrivés sans commande en cours (par exemple `9` à la mise sous tension)
+    Unsolicited(Vec<u8>),
 }
 
 pub struct Link {
@@ -92,6 +103,8 @@ impl Link {
                     wake: Box::new(wake),
                     config,
                     rx_buf: Vec::new(),
+                    idle_rx: Vec::new(),
+                    cmd_rx: Vec::new(),
                     rx_time: None,
                     last_rx: Instant::now(),
                     lines: None,
@@ -133,6 +146,10 @@ struct Worker {
     config: LinkConfig,
     /// octets reçus pas encore journalisés (regroupés jusqu'au CR ou à un silence)
     rx_buf: Vec<u8>,
+    /// octets reçus hors commande, pas encore signalés
+    idle_rx: Vec<u8>,
+    /// octets reçus depuis l'envoi de la commande en cours (détection de l'écho)
+    cmd_rx: Vec<u8>,
     rx_time: Option<DateTime<Local>>,
     last_rx: Instant,
     lines: Option<InputLines>,
@@ -182,13 +199,27 @@ impl Worker {
             }
             // octets spontanés et lignes de contrôle, même au repos
             self.pump(None).map_err(|e| e.to_string())?;
+            if !self.idle_rx.is_empty() && self.last_rx.elapsed() >= Duration::from_millis(30) {
+                self.report_unsolicited();
+            }
+        }
+    }
+
+    fn report_unsolicited(&mut self) {
+        if !self.idle_rx.is_empty() {
+            let bytes = std::mem::take(&mut self.idle_rx);
+            self.flush_rx();
+            self.emit(Event::Unsolicited(bytes));
         }
     }
 
     fn write(&mut self, data: &[u8]) -> Result<(), LinkError> {
         self.flush_rx();
         self.emit(Event::Log(Entry::bytes(Dir::Tx, data.to_vec())));
-        self.port.write_all(data).map_err(|e| LinkError::Io(e.to_string()))
+        self.port.write_all(data).map_err(|e| {
+            self.log(Dir::Warn, format!("écriture inachevée de {} octets : {e}", data.len()));
+            LinkError::Write(e.to_string())
+        })
     }
 
     fn flush_rx(&mut self) {
@@ -210,6 +241,11 @@ impl Worker {
             }
             self.rx_buf.push(b);
             self.last_rx = Instant::now();
+            if parser.is_some() {
+                self.cmd_rx.push(b);
+            } else {
+                self.idle_rx.push(b);
+            }
             if let Some(p) = parser.as_deref_mut()
                 && reply.is_none()
                 && let Some(r) = p.feed(b)
@@ -253,6 +289,8 @@ impl Worker {
             }
         }
         self.flush_rx();
+        self.report_unsolicited();
+        self.cmd_rx.clear();
         if let Err(e) = self.write(&frame) {
             self.emit(Event::Done { cmd, result: Err(e) });
             return Ok(());
@@ -262,6 +300,8 @@ impl Worker {
         let mut quit = false;
         let outcome = loop {
             match self.pump(Some(&mut parser)) {
+                // « @ » n'est jamais un code de réponse : on regarde si c'est l'écho de la trame
+                Ok(Some(Reply::Error(code))) if code.0 == b'@' => break self.check_echo(&frame, code),
                 Ok(Some(r)) => break Outcome::Reply(r),
                 Ok(None) => {}
                 Err(e) => break Outcome::Error(e),
@@ -304,6 +344,19 @@ impl Worker {
         };
         self.emit(Event::Done { cmd, result });
         if quit { Err(Quit) } else { Ok(()) }
+    }
+
+    /// Après un « @ » reçu : lit la suite (temps de la trame plus 100 ms) et la compare à la trame
+    /// envoyée. Égale (ou début de la trame) : écho ; sinon, le « @ » reste un code inconnu.
+    fn check_echo(&mut self, frame: &[u8], code: ErrorCode) -> Outcome {
+        let end = Instant::now() + Duration::from_millis(100) + Duration::from_millis(frame.len() as u64 * 2);
+        while Instant::now() < end && self.cmd_rx.len() < frame.len() {
+            if let Err(e) = self.pump(Some(&mut ReplyParser::new(crate::isel::ReplyKind::Ack))) {
+                return Outcome::Error(e);
+            }
+        }
+        let got: Vec<u8> = self.cmd_rx.iter().copied().skip_while(|b| matches!(b, b'\r' | b'\n' | b' ' | 0)).collect();
+        if is_echo(frame, &got) { Outcome::Error(LinkError::Echo) } else { Outcome::Reply(Reply::Error(code)) }
     }
 
     /// Attend un peu en journalisant ; renvoie la réponse si le décodeur en complète une.
@@ -356,10 +409,18 @@ impl Worker {
     }
 }
 
+/// Les octets reçus reproduisent-ils la trame envoyée (au moins ses 3 premiers octets) ?
+pub fn is_echo(frame: &[u8], got: &[u8]) -> bool {
+    let body = frame.strip_suffix(&[CR]).unwrap_or(frame);
+    let n = got.len().min(frame.len());
+    n >= body.len().min(3) && got.get(..n) == frame.get(..n)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::emulator::Emulator;
+    use crate::port::write_timeout;
 
     fn wait_done(link: &Link, ms: u64) -> (Command, Result<Reply, LinkError>, Vec<Event>) {
         let deadline = Instant::now() + Duration::from_millis(ms);
@@ -387,7 +448,7 @@ mod tests {
         assert!(logs.iter().any(|e| matches!(e, Event::Log(en) if en.dir == Dir::Tx && en.bytes == b"@07\r")));
         link.send(Command::Version, Duration::from_millis(500));
         let (_, r, _) = wait_done(&link, 2000);
-        assert_eq!(r, Ok(Reply::Text("EMULATEUR IMC4 (Isel Jog)".to_owned())));
+        assert_eq!(r, Ok(Reply::Text("EMULATEUR IMC4 (Isel Jog) / Version: 2.1/230497".to_owned())));
         link.send(Command::RefSpeed([20000; 3]), Duration::from_millis(500));
         let _ = wait_done(&link, 2000);
         link.send(Command::Reference(crate::isel::AxisMask::XYZ), Duration::from_secs(5));
@@ -418,6 +479,54 @@ mod tests {
         });
         assert_eq!(stopped, Some((true, false)));
         assert!(others.iter().any(|e| matches!(e, Event::Log(en) if en.dir == Dir::Rx && en.bytes == b"F")));
+    }
+
+    #[test]
+    fn delai_d_ecriture() {
+        // « @0A 4000,1840,0,1840,0,1840,0,1840 » + CR : 38 octets, 20 ms à 19 200 bauds
+        assert_eq!(write_timeout(38, 19_200), Duration::from_millis(19 + 1 + 100));
+        assert!(write_timeout(38, 9_600) > write_timeout(38, 19_200));
+        assert!(write_timeout(1, 0) >= Duration::from_millis(100));
+    }
+
+    #[test]
+    fn echo_detecte() {
+        assert!(is_echo(b"@07\r", b"@07\r"));
+        assert!(is_echo(b"@0A 40,400\r", b"@0A 4"));
+        assert!(!is_echo(b"@07\r", b"@"));
+        assert!(!is_echo(b"@07\r", b"@1"));
+        let mut emu = Emulator::new();
+        emu.echo = true;
+        let link = Link::start(Box::new(emu), cfg(), || {});
+        link.send(Command::Init(crate::isel::AxisMask::XYZ), Duration::from_millis(500));
+        let (_, r, _) = wait_done(&link, 2000);
+        assert_eq!(r, Err(LinkError::Echo));
+    }
+
+    #[test]
+    fn ecriture_tronquee() {
+        let mut emu = Emulator::new();
+        emu.short_write = true;
+        let link = Link::start(Box::new(emu), cfg(), || {});
+        link.send(Command::MoveRel { pulses: [40, 0, 0], speed: 400 }, Duration::from_millis(500));
+        let (_, r, logs) = wait_done(&link, 2000);
+        assert!(matches!(r, Err(LinkError::Write(_))), "{r:?}");
+        assert!(logs.iter().any(|e| matches!(e, Event::Log(en) if en.dir == Dir::Warn)));
+    }
+
+    #[test]
+    fn neuf_spontane() {
+        let mut emu = Emulator::new();
+        emu.power_on_in = Some(Duration::from_millis(50));
+        let link = Link::start(Box::new(emu), cfg(), || {});
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        let mut got = None;
+        while Instant::now() < deadline && got.is_none() {
+            if let Ok(Event::Unsolicited(b)) = link.events.recv_timeout(Duration::from_millis(20)) {
+                got = Some(b);
+            }
+        }
+        assert_eq!(got, Some(b"9".to_vec()));
     }
 
     #[test]

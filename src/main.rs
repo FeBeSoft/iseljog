@@ -28,7 +28,8 @@ use eframe::egui::{
 use isel_jog::isel::{Axis, AxisMask, Command, ErrorCode, Reply, printable};
 use isel_jog::journal::{Dir, Entry, Journal};
 use isel_jog::link::{Event, Link, LinkConfig, LinkError, Request};
-use isel_jog::port::{PortInfo, SerialPortIo, SerialSettings, list_ports};
+use isel_jog::emulator::Emulator;
+use isel_jog::port::{Port, PortInfo, SerialPortIo, SerialSettings, list_ports};
 use isel_jog::profile::{INPUT_CANDIDATES, Profile, SPINDLE_CANDIDATES, SpindleOutput, data_dir};
 
 use options::{AboutImages, Options, Page, VERSION};
@@ -41,6 +42,8 @@ const CPM_JPG: &[u8] = include_bytes!("../assets/cpm2018.jpg");
 const MIN_SIZE: [f32; 2] = [1180.0, 760.0];
 /// Pas maxi en mode déblocage.
 const UNLOCK_MAX_STEP: f64 = 1.0;
+/// Course totale maxi par axe pendant un déblocage, en mm (somme des pas, dans les deux sens).
+const UNLOCK_MAX_TRAVEL: f64 = 10.0;
 /// Durée d'affichage de la flèche après un mouvement.
 const MOTION_FADE: f32 = 0.9;
 
@@ -142,7 +145,15 @@ struct App {
     rec_paused: bool,
     rec_bytes: u64,
     held: Option<Held>,
+    /// bouton maintenu bloqué après une réponse autre que `0`, jusqu'au relâchement
+    held_block: bool,
     unlock: bool,
+    /// course faite par axe depuis le début du déblocage, en mm
+    unlock_travel: [f64; 3],
+    /// sens refusés pendant le déblocage (axe, [négatif, positif]) après une réponse `2`
+    unlock_blocked: [[bool; 2]; 3],
+    /// réponses `2` consécutives (état « tout répond 2 »)
+    twos: u32,
     spindle_allowed: bool,
     status: String,
     error: Option<String>,
@@ -193,7 +204,11 @@ impl App {
             rec_paused: false,
             rec_bytes: 0,
             held: None,
+            held_block: false,
             unlock: false,
+            unlock_travel: [0.0; 3],
+            unlock_blocked: [[false; 2]; 3],
+            twos: 0,
             spindle_allowed: false,
             status: "Choisir le port puis « Connecter ».".to_owned(),
             error: msg,
@@ -266,20 +281,31 @@ impl App {
             self.options = Some(Options::new(&self.profile, Page::Machine));
             return;
         }
-        if self.port_choice.is_empty() {
-            self.fail("aucun port série : brancher le cordon USB-série puis « Actualiser ».");
-            return;
-        }
-        let s = SerialSettings { name: self.port_choice.clone(), baud: self.profile.baud, rts: self.profile.rts, dtr: self.profile.dtr };
-        let port = match SerialPortIo::open(&s) {
-            Ok(p) => p,
-            Err(e) => {
-                self.fail(format!("ouverture impossible : {e}"));
+        // essais sans machine : ISEL_JOG_EMULATEUR=1 (ou « echo » : câble rebouclé, « 9 » : remise
+        // sous tension simulée 5 s après la connexion)
+        let port: Box<dyn Port> = if let Ok(mode) = std::env::var("ISEL_JOG_EMULATEUR") {
+            let mut emu = Emulator::new();
+            emu.echo = mode == "echo";
+            if mode == "9" {
+                emu.power_on_in = Some(Duration::from_secs(5));
+            }
+            Box::new(emu)
+        } else {
+            if self.port_choice.is_empty() {
+                self.fail("aucun port série : brancher le cordon USB-série puis « Actualiser ».");
                 return;
+            }
+            let s = SerialSettings { name: self.port_choice.clone(), baud: self.profile.baud, rts: self.profile.rts, dtr: self.profile.dtr };
+            match SerialPortIo::open(&s) {
+                Ok(p) => Box::new(p),
+                Err(e) => {
+                    self.fail(format!("ouverture impossible : {e}"));
+                    return;
+                }
             }
         };
         let ctx = ctx.clone();
-        self.link = Some(Link::start(Box::new(port), self.link_config(), move || ctx.request_repaint()));
+        self.link = Some(Link::start(port, self.link_config(), move || ctx.request_repaint()));
         self.m = Machine::default();
         self.org = None;
         self.queue.clear();
@@ -401,6 +427,7 @@ impl App {
                         self.enqueue(Command::ReadPosition, Purpose::Position);
                     }
                 }
+                Event::Unsolicited(bytes) => self.unsolicited(&bytes),
                 Event::Closed(reason) => {
                     if let Some(r) = reason {
                         self.fail(format!("liaison interrompue : {r}"));
@@ -425,16 +452,26 @@ impl App {
             Ok(r) => r,
             Err(LinkError::Stopped) => return,
             Err(e) => {
-                self.last_ans = e.to_string();
+                self.last_ans = match e {
+                    LinkError::Echo => "écho".to_owned(),
+                    LinkError::Write(_) => "écriture inachevée".to_owned(),
+                    _ => e.to_string(),
+                };
                 self.last_warn = true;
                 self.queue.clear();
+                self.block_held();
                 self.fail(format!("{} : {e}", cmd.label()));
-                if cmd.is_motion() && self.m.initialised {
+                // après une trame peut-être tronquée, la position est relue avant toute autre chose
+                let reread = cmd.is_motion() || matches!(e, LinkError::Write(_));
+                if reread && self.m.initialised {
                     self.enqueue(Command::ReadPosition, Purpose::Position);
                 }
                 return;
             }
         };
+        if !matches!(reply, Reply::Error(c) if c.is_limit()) {
+            self.twos = 0;
+        }
         self.last_ans = match &reply {
             Reply::Ok => "0".to_owned(),
             Reply::Position(_) => "0 + position".to_owned(),
@@ -444,7 +481,7 @@ impl App {
         };
         self.last_warn = matches!(reply, Reply::Error(_) | Reply::Malformed(_));
         match reply {
-            Reply::Error(code) => self.reply_error(&cmd, code),
+            Reply::Error(code) => self.reply_error(&cmd, purpose, code),
             Reply::Malformed(s) => {
                 self.queue.clear();
                 self.fail(format!("{} : réponse illisible ({s})", cmd.label()));
@@ -503,6 +540,9 @@ impl App {
                     p[axis.index()] += pulses[axis.index()];
                     self.m.pos = Some(p);
                     self.m.target[axis.index()] = target;
+                    if self.unlock {
+                        self.unlock_travel[axis.index()] += self.profile.to_mm(axis, pulses[axis.index()]).abs();
+                    }
                 }
             }
             Purpose::Origin(mask) => {
@@ -525,13 +565,40 @@ impl App {
         }
     }
 
-    fn reply_error(&mut self, cmd: &Command, code: ErrorCode) {
+    fn reply_error(&mut self, cmd: &Command, purpose: Purpose, code: ErrorCode) {
         self.queue.clear();
         self.input_poll = false;
+        self.block_held();
         let mut text = format!("{} : {code}", cmd.label());
         if code.is_limit() {
-            text.push_str(". Pour dégager le contact : « Déblocage », reculer par petits pas, puis refaire le zéro machine.");
+            self.twos += 1;
             self.m.referenced = [false; 3];
+            if !cmd.is_motion() || self.twos >= 3 {
+                text.push_str(
+                    ". Le contrôleur refuse tout, même sans mouvement : il reste en défaut. Vérifier l'arrêt d'urgence (le relâcher), \
+                     la touche STOP, le capot (le fermer) et les contacts de fin de course. Il redevient prêt quand il envoie de lui-même \
+                     le message 9, ou après extinction et rallumage (POWER). Refaire ensuite « Initialiser » puis le zéro machine.",
+                );
+            } else if let (true, Purpose::Jog { axis, target }) = (self.unlock, purpose) {
+                let side = usize::from(target >= self.m.target[axis.index()]);
+                self.unlock_blocked[axis.index()][side] = true;
+                text.push_str(&format!(
+                    ". Ce sens ({}{}) est refusé jusqu'à la fin du déblocage : essayer le sens opposé. \
+                     Si rien ne passe, vérifier l'arrêt d'urgence, la touche STOP et le capot.",
+                    axis.name(),
+                    if side == 1 { "+" } else { "-" }
+                ));
+            } else {
+                text.push_str(
+                    ". Causes possibles : contact de fin de course atteint, arrêt d'urgence enfoncé, touche STOP ou capot ouvert. \
+                     Pour dégager un contact : « Déblocage », reculer par petits pas, puis refaire le zéro machine.",
+                );
+            }
+        }
+        if code.is_power() {
+            self.m.initialised = false;
+            self.m.referenced = [false; 3];
+            text.push_str(". La commande numérique est hors tension ou vient d'être réarmée : refaire « Initialiser » puis le zéro machine.");
         }
         if code.is_cover_open() {
             text.push_str(". Fermer le capot avant tout mouvement.");
@@ -539,6 +606,39 @@ impl App {
         self.fail(text);
         if cmd.is_motion() && self.m.initialised && !code.is_user_stop() {
             self.enqueue(Command::ReadPosition, Purpose::Position);
+        }
+    }
+
+    /// Le bouton maintenu ne répète plus tant qu'il n'a pas été relâché.
+    fn block_held(&mut self) {
+        if self.held.is_some() {
+            self.held_block = true;
+        }
+        self.held = None;
+    }
+
+    /// Octets reçus sans commande en cours.
+    fn unsolicited(&mut self, bytes: &[u8]) {
+        let text = printable(bytes);
+        let trimmed: Vec<u8> = bytes.iter().copied().filter(|b| !matches!(b, b'\r' | b'\n' | b' ' | 0)).collect();
+        if trimmed == b"9" {
+            // la CPM 2018 envoie 9 quand la commande numérique redevient prête (essai du 03/12/2026)
+            self.queue.clear();
+            self.block_held();
+            self.m.initialised = false;
+            self.m.referenced = [false; 3];
+            if self.unlock {
+                self.unlock = false;
+            }
+            self.twos = 0;
+            self.last_cmd = "aucune (message spontané)".to_owned();
+            self.last_ans = "9".to_owned();
+            self.last_warn = true;
+            self.error = None;
+            self.info("Message 9 du contrôleur : la commande numérique vient d'être mise sous tension ou réarmée. Refaire « Initialiser » puis le zéro machine.");
+        } else {
+            self.record(Entry::message(Dir::Warn, format!("octets reçus sans commande : {text}")));
+            self.status = format!("Octets reçus sans commande : {text}");
         }
     }
 
@@ -583,6 +683,26 @@ impl App {
         }
         let current = self.m.pos.unwrap_or_default();
         let target = self.m.target[axis.index()] + dir * self.step_mm();
+        if self.unlock {
+            let refused = if self.unlock_blocked[axis.index()][usize::from(dir > 0.0)] {
+                Some(format!("{}{} refusé pendant ce déblocage (réponse 2) : essayer le sens opposé", axis.name(), if dir > 0.0 { "+" } else { "-" }))
+            } else if self.unlock_travel[axis.index()] + self.step_mm() > UNLOCK_MAX_TRAVEL + 1e-9 {
+                Some(format!(
+                    "déblocage limité à {} mm de course sur {} : terminer le déblocage, refaire le zéro machine",
+                    fmt_step(UNLOCK_MAX_TRAVEL),
+                    axis.name()
+                ))
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                self.last_cmd = format!("pas refusé : {why}");
+                self.last_ans.clear();
+                self.last_warn = true;
+                self.block_held();
+                return false;
+            }
+        }
         match p.jog(axis, current, target) {
             Ok(cmd) => {
                 self.error = None;
@@ -625,7 +745,7 @@ impl App {
 
     fn stop(&mut self) {
         self.queue.clear();
-        self.held = None;
+        self.block_held();
         self.input_poll = false;
         if let Some(l) = &self.link {
             l.request(Request::Stop);
@@ -639,12 +759,17 @@ impl App {
         }
         let on = !self.unlock;
         self.unlock = on;
+        self.unlock_travel = [0.0; 3];
+        self.unlock_blocked = [[false; 2]; 3];
         self.enqueue(Command::TestMode(on), Purpose::TestMode(on));
         if on {
             if self.m.pos.is_none() {
                 self.enqueue(Command::ReadPosition, Purpose::Position);
             }
-            self.info("Déblocage actif : pas de 1 mm maxi, sans zéro machine ni butées logicielles.");
+            self.info(format!(
+                "Déblocage actif : pas de 1 mm maxi, {} mm de course maxi par axe, sans zéro machine ni butées logicielles.",
+                fmt_step(UNLOCK_MAX_TRAVEL)
+            ));
         } else {
             self.m.referenced = [false; 3];
             self.info("Déblocage terminé : refaire le zéro machine.");
@@ -664,6 +789,13 @@ impl App {
 
     /// Clic = un pas ; bouton maintenu = pas répétés, un seul en vol à la fois.
     fn handle_held(&mut self, down: Option<(Axis, f64)>) {
+        if self.held_block {
+            // après une réponse autre que 0 : plus rien tant que le bouton n'est pas relâché
+            if down.is_none() {
+                self.held_block = false;
+            }
+            return;
+        }
         match (down, self.held) {
             (Some((axis, dir)), None) => {
                 self.held = Some(Held { axis, dir, since: Instant::now(), repeating: false });
@@ -1206,13 +1338,13 @@ impl App {
             (Icon::Power, "Initialiser", "@07 @0V @0d", c, Act::Init),
             (Icon::Home, "Zéro machine", "@0R4 @0R2 @0R1", c && self.m.initialised && !self.unlock, Act::Reference),
             (Icon::Refresh, "Lire position", "@0P", c && self.m.initialised, Act::ReadPos),
-            (Icon::Unlock, "Déblocage", "@0T1, pas 1 mm maxi", c && self.m.initialised, Act::ToggleUnlock),
+            (Icon::Unlock, "Déblocage", "@0T1, pas 1 mm, 10 mm maxi", c && self.m.initialised, Act::ToggleUnlock),
         ];
         let tips = [
             "Déclare les axes au contrôleur, lit sa version, envoie les vitesses de référence. Aucun mouvement.",
             "Course de référence sur les contacts : Z, puis Y, puis X. La machine bouge.",
             "Relit la position du contrôleur.",
-            "Pour sortir d'un contact de fin de course : pas de 1 mm maxi, sans butées. Refaire le zéro machine ensuite.",
+            "Pour sortir d'un contact de fin de course : pas de 1 mm maxi, 10 mm de course maxi par axe, sans butées. Un sens qui répond 2 est refusé ensuite. Refaire le zéro machine après.",
         ];
         let p = ui.painter().clone();
         let mut x = r.left();

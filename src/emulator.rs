@@ -43,6 +43,13 @@ pub struct Emulator {
     /// défauts injectables (tests)
     pub cover_open: bool,
     pub mute: bool,
+    /// renvoie chaque octet reçu (câble rebouclé, sans contrôleur)
+    pub echo: bool,
+    /// l'écriture s'arrête à la moitié de la trame et échoue (délai d'écriture trop court)
+    pub short_write: bool,
+    /// envoie un `9` spontané après ce délai (remise sous tension simulée)
+    pub power_on_in: Option<Duration>,
+    created: Instant,
 }
 
 impl Default for Emulator {
@@ -65,6 +72,10 @@ impl Emulator {
             motion: None,
             cover_open: false,
             mute: false,
+            echo: false,
+            short_write: false,
+            power_on_in: None,
+            created: Instant::now(),
         }
     }
 
@@ -77,6 +88,14 @@ impl Emulator {
     }
 
     fn tick(&mut self) {
+        if let Some(d) = self.power_on_in
+            && self.created.elapsed() >= d
+        {
+            self.power_on_in = None;
+            self.motion = None;
+            self.initialised = false;
+            self.reply(b"9");
+        }
         if let Some(m) = &self.motion
             && m.start.elapsed() >= m.duration
         {
@@ -147,7 +166,8 @@ impl Emulator {
                 self.reply(b"0");
             }
             '8' | '9' if args.is_empty() => self.reply(b"3"),
-            'V' => self.reply(b"0EMULATEUR IMC4 (Isel Jog)\r"),
+            // forme de la CPM 2018 : LF, lignes séparées par LF, puis l'acquittement « 0 »
+            'V' => self.reply(b"\nEMULATEUR IMC4 (Isel Jog)\nVersion: 2.1/230497\n0"),
             'd' => match numbers(args) {
                 Some(v) if v.len() == 3 || v.len() == 4 => {
                     for (i, s) in v.iter().take(3).enumerate() {
@@ -265,6 +285,11 @@ impl Port for Emulator {
 
     fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.tick();
+        if self.echo {
+            self.out.extend(data);
+            return Ok(());
+        }
+        let data = if self.short_write { data.get(..data.len() / 2).unwrap_or(&[]) } else { data };
         for &b in data {
             if b >= 252 {
                 self.control(b);
@@ -275,6 +300,9 @@ impl Port for Emulator {
             } else {
                 self.inbuf.push(b);
             }
+        }
+        if self.short_write {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
         }
         Ok(())
     }

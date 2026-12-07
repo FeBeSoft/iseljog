@@ -1,8 +1,10 @@
 //! Vue de la machine : l'image de la CPM 2018 et les flèches du mouvement en cours.
 //!
 //! Cinématique de la CPM : la broche va de gauche (X-) à droite (X+) et de haut (Z+) en bas (Z-) ;
-//! la table va du fond (Y+) vers l'avant (Y-). La flèche se pose sur la pièce qui bouge :
-//! la broche pour X et Z, la table pour Y.
+//! pour Y, c'est la table qui bouge : quand Y (affiché) augmente, la table vient vers l'avant,
+//! donc l'outil s'éloigne de l'opérateur sur la pièce. Le trièdre est direct : X à droite,
+//! Y vers le fond, Z en haut. La flèche se pose sur la pièce qui bouge : la broche pour X et Z,
+//! la table pour Y.
 
 use eframe::egui::{Align2, Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, TextureHandle, Vec2, pos2, vec2};
 use isel_jog::isel::Axis;
@@ -15,11 +17,11 @@ const TABLE: (f32, f32) = (0.462, 0.776);
 /// Directions à l'écran, pour le sens + de chaque axe.
 const DIR_X: (f32, f32) = (1.0, 0.12);
 const DIR_Z: (f32, f32) = (0.0, -1.0);
-/// Y+ : la table part vers le fond (en haut à droite de l'image).
-const DIR_Y_TABLE: (f32, f32) = (1.0, -0.63);
-/// Trièdre de la pièce : X à droite, Y vers l'avant (en bas à gauche), Z en haut.
+/// Y+ : la table vient vers l'avant (en bas à gauche de l'image).
+const DIR_Y_TABLE: (f32, f32) = (-1.0, 0.63);
+/// Trièdre direct de la pièce : X à droite, Y vers le fond (en haut à droite), Z en haut.
 const TRI_X: (f32, f32) = (1.0, 0.2);
-const TRI_Y: (f32, f32) = (-1.0, 0.57);
+const TRI_Y: (f32, f32) = (1.0, -0.57);
 const TRI_Z: (f32, f32) = (0.0, -1.0);
 
 /// Mouvement à montrer : axe, sens, intensité (0 à 1).

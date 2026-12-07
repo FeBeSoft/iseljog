@@ -3,8 +3,8 @@
 //!
 //! Référence : `docs/reference/galaad-protocole.md` du dépôt MakerCraft.
 
-#[cfg(test)]
-mod emulator;
+/// émulateur du contrôleur : tests, et essais sans machine (ISEL_JOG_EMULATEUR)
+pub mod emulator;
 pub mod isel;
 pub mod journal;
 pub mod link;

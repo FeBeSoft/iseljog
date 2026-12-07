@@ -52,12 +52,16 @@ impl SpindleOutput {
 }
 
 /// Candidats à essayer pour la broche (nom, sortie, origine de l'hypothèse).
-pub const SPINDLE_CANDIDATES: [(&str, SpindleOutput, &str); 4] = [
-    ("A", SpindleOutput { port: 2, on: 1, off: 0 }, "ancienne version de Galaad"),
+/// La sortie 2 est acceptée par la CPM 2018-TS (essai du 03/12/2026) ; l'adresse 65528
+/// de Galaad 2026 y répond `1` (inexistante) et n'est plus proposée.
+pub const SPINDLE_CANDIDATES: [(&str, SpindleOutput, &str); 3] = [
+    ("A", SpindleOutput { port: 2, on: 1, off: 0 }, "acceptée par la CPM 2018-TS, effet à confirmer"),
     ("B", SpindleOutput { port: 1, on: 1, off: 0 }, "journal de Galaad"),
     ("C", SpindleOutput { port: 0, on: 3, off: 0 }, "hypothèse : masque 0x03 sur le port 0"),
-    ("D", SpindleOutput { port: 65528, on: 255, off: 0 }, "Galaad 2026, valeur « marche » à essayer"),
 ];
+
+/// Version du profil : les profils plus anciens reçoivent les corrections de la CPM 2018-TS.
+pub const PROFILE_VERSION: u32 = 1;
 
 /// Ports d'entrée candidats (section 9.4).
 pub const INPUT_CANDIDATES: [u32; 6] = [0, 2, 6, 65529, 65530, 65531];
@@ -84,6 +88,9 @@ impl StopMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    /// version du format (0 : profil d'avant les essais du 03/12/2026) ; absente du fichier = 0
+    #[serde(default)]
+    pub version: u32,
     pub name: String,
     /// dernier port COM utilisé
     pub port: String,
@@ -122,6 +129,7 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            version: PROFILE_VERSION,
             name: "Isel CPM 2018-TS".to_owned(),
             port: String::new(),
             baud: 19_200,
@@ -129,7 +137,9 @@ impl Default for Profile {
             dtr: false,
             axes: [
                 AxisProfile { min_mm: 0.0, max_mm: 200.0, ..AxisProfile::default() },
-                AxisProfile { min_mm: 0.0, max_mm: 175.0, ..AxisProfile::default() },
+                // Y inversé : Y+ éloigne l'outil de l'opérateur (la table vient vers l'avant) ;
+                // l'origine machine est au bout Y- de la course machine, d'où des Y affichés négatifs
+                AxisProfile { min_mm: -175.0, max_mm: 0.0, inverted: true, ..AxisProfile::default() },
                 AxisProfile { min_mm: -90.0, max_mm: 0.0, ..AxisProfile::default() },
             ],
             jog_speed: 5.0,
@@ -291,12 +301,41 @@ impl Profile {
         [self.axes[0].ref_speed, self.axes[1].ref_speed, self.axes[2].ref_speed]
     }
 
+    /// Mise à jour d'un profil ancien ; renvoie ce qui a changé.
+    pub fn migrate(&mut self) -> Vec<String> {
+        let mut changes = Vec::new();
+        if self.version < 1 {
+            if self.spindle.port == 65528 {
+                self.spindle = SPINDLE_CANDIDATES[0].1;
+                changes.push("broche sur la sortie 2 (65528 inexistante sur la CPM)".to_owned());
+            }
+            let y = &mut self.axes[1];
+            if !y.inverted && y.min_mm == 0.0 && y.max_mm == 175.0 {
+                y.inverted = true;
+                y.min_mm = -175.0;
+                y.max_mm = 0.0;
+                changes.push("axe Y inversé (butées -175 à 0 mm)".to_owned());
+            }
+            self.version = PROFILE_VERSION;
+        }
+        changes
+    }
+
     /// Lecture du profil enregistré (profil par défaut s'il n'existe pas ou est illisible).
+    /// Un profil ancien est mis à jour ; le message dit ce qui a changé.
     pub fn load() -> (Self, Option<String>) {
         let path = profile_path();
         match std::fs::read_to_string(&path) {
             Ok(s) => match toml::from_str::<Profile>(&s) {
-                Ok(p) => (p, None),
+                Ok(mut p) => {
+                    let changes = p.migrate();
+                    if changes.is_empty() {
+                        (p, None)
+                    } else {
+                        let saved = p.save().err().map(|e| format!(" (non enregistré : {e})")).unwrap_or_default();
+                        (p, Some(format!("profil mis à jour pour la CPM 2018-TS : {}{saved}", changes.join(", "))))
+                    }
+                }
                 Err(e) => (Self::default(), Some(format!("profil illisible ({}) : {e}", path.display()))),
             },
             Err(_) => (Self::default(), None),
@@ -355,11 +394,38 @@ mod tests {
         assert!(p.jog(Axis::X, [0; 3], 10.0).is_ok());
         assert!(matches!(p.jog(Axis::Z, [0; 3], 1.0), Err(JogError::OutOfLimits { .. })));
         assert!(p.jog(Axis::Z, [0; 3], -1.0).is_ok());
+        // Y inversé : depuis l'origine machine, Y+ affiché sortirait vers le contact
+        assert!(matches!(p.jog(Axis::Y, [0; 3], 1.0), Err(JogError::OutOfLimits { .. })));
+        assert_eq!(p.jog(Axis::Y, [0; 3], -1.0).map(|c| matches!(c, Command::MoveRel { pulses: [0, 40, 0], .. })), Ok(true));
+    }
+
+    #[test]
+    fn profil_cpm_et_migration() {
+        let p = Profile::default();
+        assert!(p.axes[1].inverted);
+        assert_eq!(p.spindle.port, 2);
+        assert!(SPINDLE_CANDIDATES.iter().all(|c| c.1.port != 65528));
+        // profil enregistré avant les essais : sans version, broche 65528, Y non inversé
+        let mut old: Profile = match toml::from_str("[spindle]\nport = 65528\non = 255\noff = 0\n\n[[axes]]\n\n[[axes]]\nmin_mm = 0.0\nmax_mm = 175.0\n\n[[axes]]\n") {
+            Ok(p) => p,
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(old.version, 0);
+        assert_eq!(old.migrate().len(), 2);
+        assert_eq!(old.spindle.port, 2);
+        assert!(old.axes[1].inverted);
+        assert_eq!((old.axes[1].min_mm, old.axes[1].max_mm), (-175.0, 0.0));
+        assert!(old.migrate().is_empty());
+        // un réglage choisi par l'opérateur n'est pas touché
+        let mut mine = Profile { version: 0, ..Profile::default() };
+        mine.axes[1] = AxisProfile { min_mm: 0.0, max_mm: 150.0, ..AxisProfile::default() };
+        mine.migrate();
+        assert!(!mine.axes[1].inverted);
     }
 
     #[test]
     fn exemple_spec_et_inversion() {
-        let mut p = Profile { jog_speed: 10.0, ..Profile::default() };
+        let mut p = Profile { jog_speed: 10.0, soft_limits: false, ..Profile::default() };
         assert_eq!(p.jog(Axis::X, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [40, 0, 0], speed: 400 }));
         p.axes[1].inverted = true;
         assert_eq!(p.jog(Axis::Y, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [0, -40, 0], speed: 400 }));
@@ -391,7 +457,7 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_eq!(r.baud, 9600);
-        assert_eq!(r.axes[1].max_mm, 175.0);
+        assert_eq!(r.axes[1].min_mm, -175.0);
     }
 
     #[test]

@@ -137,6 +137,9 @@ pub enum ReplyKind {
     Position,
     /// acquittement puis texte jusqu'à CR (ou silence)
     Text,
+    /// texte de version sur plusieurs lignes (séparées par LF), clos par une ligne « 0 »
+    /// (acquittement final) ; l'ancienne forme « 0texte CR » est aussi acceptée
+    Version,
 }
 
 impl Command {
@@ -183,7 +186,8 @@ impl Command {
     pub fn reply_kind(&self) -> ReplyKind {
         match self {
             Command::ReadPosition => ReplyKind::Position,
-            Command::Version | Command::ReadInput { .. } | Command::Raw(_) => ReplyKind::Text,
+            Command::Version => ReplyKind::Version,
+            Command::ReadInput { .. } | Command::Raw(_) => ReplyKind::Text,
             _ => ReplyKind::Ack,
         }
     }
@@ -248,7 +252,7 @@ impl ErrorCode {
     pub fn isel_label(self) -> &'static str {
         match self.0 {
             b'1' => "erreur dans un nombre",
-            b'2' => "fin de course (ou référence mal approchée)",
+            b'2' => "mouvement refusé : fin de course, arrêt d'urgence, STOP ou capot",
             b'3' => "indication d'axe interdite",
             b'4' => "aucun axe défini (initialisation manquante)",
             b'5' => "erreur de syntaxe",
@@ -290,6 +294,12 @@ impl ErrorCode {
         self.0 == b'2'
     }
 
+    /// `9` : sans commande en cours, la CPM 2018 l'envoie quand la commande numérique
+    /// redevient prête (mise sous tension, réarmement) ; en réponse, Galaad le lit « hors tension ».
+    pub fn is_power(self) -> bool {
+        self.0 == b'9'
+    }
+
     pub fn is_cover_open(self) -> bool {
         self.0 == b'H'
     }
@@ -326,16 +336,18 @@ pub struct ReplyParser {
     acked: bool,
     data: String,
     done: bool,
+    /// version : un « 0 » vient d'arriver en début de ligne (acquittement final probable)
+    pending_zero: bool,
 }
 
 impl ReplyParser {
     pub fn new(kind: ReplyKind) -> Self {
-        Self { kind, acked: false, data: String::new(), done: false }
+        Self { kind, acked: false, data: String::new(), done: false, pending_zero: false }
     }
 
-    /// Acquittement `0` déjà reçu ?
+    /// Acquittement `0` déjà reçu (ou, pour la version, texte commencé) ?
     pub fn acked(&self) -> bool {
-        self.acked
+        self.acked || (self.kind == ReplyKind::Version && !self.data.trim().is_empty())
     }
 
     pub fn is_done(&self) -> bool {
@@ -346,6 +358,9 @@ impl ReplyParser {
     pub fn feed(&mut self, b: u8) -> Option<Reply> {
         if self.done {
             return None;
+        }
+        if self.kind == ReplyKind::Version && !self.acked {
+            return self.feed_version(b);
         }
         if !self.acked {
             // blancs éventuels avant l'acquittement
@@ -388,7 +403,7 @@ impl ReplyParser {
                 }
                 None
             }
-            ReplyKind::Text => {
+            ReplyKind::Text | ReplyKind::Version => {
                 if b == b'\r' || b == b'\n' {
                     self.done = true;
                     return Some(Reply::Text(std::mem::take(&mut self.data)));
@@ -403,18 +418,79 @@ impl ReplyParser {
         }
     }
 
+    /// Version, forme de la CPM 2018 : LF, lignes de texte séparées par LF, puis « 0 ».
+    /// Le premier caractère visible « 0 » signale l'ancienne forme (acquittement puis texte).
+    fn feed_version(&mut self, b: u8) -> Option<Reply> {
+        let started = !self.data.trim().is_empty();
+        if self.pending_zero {
+            self.pending_zero = false;
+            if matches!(b, b'\r' | b'\n') {
+                self.done = true;
+                return Some(Reply::Text(version_lines(&self.data)));
+            }
+            self.data.push('0');
+        }
+        if matches!(b, b'\r' | b'\n') {
+            if started && !self.data.ends_with('\n') {
+                self.data.push('\n');
+            }
+            return None;
+        }
+        if !started && matches!(b, b' ' | 0) {
+            return None;
+        }
+        if b == b'0' {
+            if !started {
+                // ancienne forme : acquittement puis texte jusqu'au CR
+                self.acked = true;
+                return None;
+            }
+            if self.data.ends_with('\n') {
+                self.pending_zero = true;
+                return None;
+            }
+        }
+        if b.is_ascii_graphic() || b == b' ' {
+            self.data.push(b as char);
+        } else {
+            self.data.push_str(&format!("<{b:02X}>"));
+        }
+        None
+    }
+
     /// Fin sur silence : la réponse est close avec ce qui a été reçu.
     pub fn finish_on_silence(&mut self) -> Option<Reply> {
+        if self.kind == ReplyKind::Version && !self.acked && !self.done {
+            let text = self.data.trim().to_owned();
+            if text.is_empty() {
+                return None;
+            }
+            self.done = true;
+            // un seul caractère sans texte : code d'erreur
+            let mut bytes = text.bytes();
+            if let (Some(c), None) = (bytes.next(), bytes.next()) {
+                return Some(Reply::Error(ErrorCode(c)));
+            }
+            if self.pending_zero {
+                return Some(Reply::Text(version_lines(&self.data)));
+            }
+            return Some(Reply::Malformed(format!("version sans « 0 » final : {}", version_lines(&self.data))));
+        }
         if self.done || !self.acked {
             return None;
         }
         self.done = true;
         match self.kind {
             ReplyKind::Ack => Some(Reply::Ok),
-            ReplyKind::Text => Some(Reply::Text(std::mem::take(&mut self.data))),
+            ReplyKind::Text | ReplyKind::Version => Some(Reply::Text(std::mem::take(&mut self.data))),
             ReplyKind::Position => Some(Reply::Malformed(format!("position incomplète : {}", self.data))),
         }
     }
+}
+
+/// Lignes non vides de la version, jointes par « / ».
+fn version_lines(data: &str) -> String {
+    data.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" / ")
 }
 
 /// Entier signé 24 bits en complément à deux.
@@ -581,6 +657,40 @@ mod tests {
         // pas d'acquittement : rien à clore
         let mut p = ReplyParser::new(ReplyKind::Text);
         assert_eq!(p.finish_on_silence(), None);
+    }
+
+    fn version(bytes: &[u8]) -> Option<Reply> {
+        let mut p = ReplyParser::new(ReplyKind::Version);
+        let mut r = None;
+        for b in bytes {
+            if let Some(x) = p.feed(*b) {
+                r = Some(x);
+            }
+        }
+        r.or_else(|| p.finish_on_silence())
+    }
+
+    #[test]
+    fn version_de_la_cpm_2018() {
+        let rx = b"\nISEL-Interface x196 V2.1 isel@Format-DNC-CNC\n4-Achsen Microstep (c) isel automation 1997\nserielle Schnittstelle: 19200 Baud, 8 Databit, 1 Stopbit, no Parity\nVersion: 2.1/230497\n0";
+        let expected = "ISEL-Interface x196 V2.1 isel@Format-DNC-CNC / 4-Achsen Microstep (c) isel automation 1997 / serielle Schnittstelle: 19200 Baud, 8 Databit, 1 Stopbit, no Parity / Version: 2.1/230497";
+        // « 0 » final clos par le silence
+        assert_eq!(version(rx), Some(Reply::Text(expected.to_owned())));
+        // « 0 » final suivi d'un CR : réponse complète sans attendre
+        let mut with_cr = rx.to_vec();
+        with_cr.extend_from_slice(b"\r");
+        let mut p = ReplyParser::new(ReplyKind::Version);
+        let mut r = None;
+        for b in &with_cr {
+            r = r.or(p.feed(*b));
+        }
+        assert_eq!(r, Some(Reply::Text(expected.to_owned())));
+        // CR LF comme séparateur, et un « 0 » en début de ligne qui n'est pas l'acquittement
+        assert_eq!(version(b"\r\nA\r\n0815 B\r\n0\r"), Some(Reply::Text("A / 0815 B".to_owned())));
+        // ancienne forme et code d'erreur
+        assert_eq!(version(b"0IMC4 V1.0\r"), Some(Reply::Text("IMC4 V1.0".to_owned())));
+        assert_eq!(version(b"5"), Some(Reply::Error(ErrorCode(b'5'))));
+        assert!(matches!(version(b"\nABC\nDEF"), Some(Reply::Malformed(_))));
     }
 
     #[test]
