@@ -13,3 +13,5 @@ Thumbs.db
 # site web (publié à part) et sauvegardes
 /__www/
 /icons/_bak/
+# exe de test pour les essais sur la machine
+/essai/
