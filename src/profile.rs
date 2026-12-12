@@ -12,7 +12,7 @@ use crate::isel::{Axis, Command, ControlByte, FrameError, MAX_SPEED};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AxisProfile {
-    /// impulsions par mm : 40 (vis de 10 mm) ou 100 (vis de 4 mm), à mesurer
+    /// impulsions par mm : 100 (vis de 4 mm, mesuré sur la CPM 2018-TS le 08/12/2026) ou 40 (vis de 10 mm)
     pub pulses_per_mm: f64,
     /// butée logicielle basse, en mm affichés
     pub min_mm: f64,
@@ -26,7 +26,7 @@ pub struct AxisProfile {
 
 impl Default for AxisProfile {
     fn default() -> Self {
-        Self { pulses_per_mm: 40.0, min_mm: 0.0, max_mm: 100.0, inverted: false, ref_speed: 1000 }
+        Self { pulses_per_mm: 100.0, min_mm: 0.0, max_mm: 100.0, inverted: false, ref_speed: 1000 }
     }
 }
 
@@ -52,16 +52,39 @@ impl SpindleOutput {
 }
 
 /// Candidats à essayer pour la broche (nom, sortie, origine de l'hypothèse).
-/// La sortie 2 est acceptée par la CPM 2018-TS (essai du 03/12/2026) ; l'adresse 65528
+/// La sortie 2 commande la broche de la CPM 2018-TS (essais du 08/12/2026) ; l'adresse 65528
 /// de Galaad 2026 y répond `1` (inexistante) et n'est plus proposée.
 pub const SPINDLE_CANDIDATES: [(&str, SpindleOutput, &str); 3] = [
-    ("A", SpindleOutput { port: 2, on: 1, off: 0 }, "acceptée par la CPM 2018-TS, effet à confirmer"),
+    ("A", SpindleOutput { port: 2, on: 1, off: 0 }, "confirmée sur la CPM 2018-TS"),
     ("B", SpindleOutput { port: 1, on: 1, off: 0 }, "journal de Galaad"),
     ("C", SpindleOutput { port: 0, on: 3, off: 0 }, "hypothèse : masque 0x03 sur le port 0"),
 ];
 
 /// Version du profil : les profils plus anciens reçoivent les corrections de la CPM 2018-TS.
-pub const PROFILE_VERSION: u32 = 1;
+pub const PROFILE_VERSION: u32 = 2;
+
+/// Impulsions par tour de vis des machines Isel (40 imp./mm avec une vis de 10 mm).
+const PULSES_PER_TURN: f64 = 400.0;
+/// Pas de vis courants, en mm.
+const SCREW_PITCHES: [f64; 5] = [2.0, 2.5, 4.0, 5.0, 10.0];
+
+/// Impulsions par mm corrigées d'après une mesure : `asked` mm demandés, `measured` mm parcourus.
+pub fn calibrated(current: f64, asked: f64, measured: f64) -> Result<f64, String> {
+    if !(asked > 0.0 && asked.is_finite() && measured > 0.0 && measured.is_finite()) {
+        return Err("distances à renseigner, en mm".to_owned());
+    }
+    let v = (current * asked / measured * 1000.0).round() / 1000.0;
+    if (1.0..=2000.0).contains(&v) { Ok(v) } else { Err(format!("résultat improbable ({v} imp./mm) : vérifier les deux distances")) }
+}
+
+/// Vis courante la plus proche d'une valeur mesurée, à 5 % près : (impulsions par mm, pas de la vis).
+pub fn nearest_screw(ppm: f64) -> Option<(f64, f64)> {
+    SCREW_PITCHES
+        .iter()
+        .map(|p| (PULSES_PER_TURN / p, *p))
+        .filter(|(v, _)| ((ppm - v) / v).abs() <= 0.05)
+        .min_by(|a, b| (ppm - a.0).abs().total_cmp(&(ppm - b.0).abs()))
+}
 
 /// Ports d'entrée candidats (section 9.4).
 pub const INPUT_CANDIDATES: [u32; 6] = [0, 2, 6, 65529, 65530, 65531];
@@ -102,6 +125,8 @@ pub struct Profile {
     pub axes: [AxisProfile; 3],
     /// vitesse des pas de jog, en mm/s
     pub jog_speed: f64,
+    /// vitesse de jog maxi proposée, en mm/s
+    pub max_jog_speed: f64,
     /// refuser tout pas qui sortirait de [min, max]
     pub soft_limits: bool,
     pub stop: StopMode,
@@ -143,6 +168,8 @@ impl Default for Profile {
                 AxisProfile { min_mm: -90.0, max_mm: 0.0, ..AxisProfile::default() },
             ],
             jog_speed: 5.0,
+            // 2000 imp/s à 100 imp/mm ; essayé sur la machine jusqu'à 1840 imp/s
+            max_jog_speed: 20.0,
             soft_limits: true,
             stop: StopMode::Stop253,
             spindle: SPINDLE_CANDIDATES[0].1,
@@ -205,7 +232,7 @@ impl Profile {
 
     /// Vitesse de jog en impulsions par seconde pour l'axe qui bouge.
     pub fn jog_speed_pulses(&self, a: Axis) -> u32 {
-        let v = (self.jog_speed * self.axis(a).pulses_per_mm).round();
+        let v = (self.jog_speed.min(self.max_jog_speed) * self.axis(a).pulses_per_mm).round();
         v.clamp(1.0, f64::from(MAX_SPEED)) as u32
     }
 
@@ -215,7 +242,10 @@ impl Profile {
     /// chaque pas depuis la position réelle, donc aucune dérive d'arrondi ne s'accumule.
     pub fn jog(&self, a: Axis, current: [i32; 3], target_mm: f64) -> Result<Command, JogError> {
         let ap = self.axis(a);
-        if self.soft_limits && (target_mm < ap.min_mm - 1e-9 || target_mm > ap.max_mm + 1e-9) {
+        // déjà au-delà d'une butée (butées réactivées après coup) : revenir vers la course reste permis
+        let here = self.to_mm(a, current[a.index()]);
+        let beyond = (target_mm < ap.min_mm - 1e-9 && target_mm < here) || (target_mm > ap.max_mm + 1e-9 && target_mm > here);
+        if self.soft_limits && beyond {
             return Err(JogError::OutOfLimits { axis: a, target: target_mm, min: ap.min_mm, max: ap.max_mm });
         }
         let delta = i64::from(self.to_pulses(a, target_mm)) - i64::from(current[a.index()]);
@@ -268,6 +298,9 @@ impl Profile {
         if !(self.jog_speed > 0.0 && self.jog_speed.is_finite()) {
             v.push("vitesse de jog invalide".to_owned());
         }
+        if !(self.max_jog_speed >= 0.5 && self.max_jog_speed.is_finite()) {
+            v.push("vitesse de jog maxi invalide".to_owned());
+        }
         if self.steps.len() != 4 || self.steps.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
             v.push("il faut 4 pas de jog positifs".to_owned());
         }
@@ -316,8 +349,23 @@ impl Profile {
                 y.max_mm = 0.0;
                 changes.push("axe Y inversé (butées -175 à 0 mm)".to_owned());
             }
-            self.version = PROFILE_VERSION;
         }
+        if self.version < 2 {
+            // essais du 08/12/2026 : 10 mm demandés, 4 mm parcourus sur les trois axes
+            let mut scaled = false;
+            for a in &mut self.axes {
+                if a.pulses_per_mm == 40.0 {
+                    a.pulses_per_mm = 100.0;
+                    scaled = true;
+                }
+            }
+            if scaled {
+                // même vitesse réelle qu'avant la correction
+                self.jog_speed = (self.jog_speed * 0.4 * 2.0).round().max(1.0) / 2.0;
+                changes.push("100 impulsions par mm au lieu de 40 (mesure du 08/12), vitesse de jog ajustée".to_owned());
+            }
+        }
+        self.version = PROFILE_VERSION;
         changes
     }
 
@@ -396,7 +444,32 @@ mod tests {
         assert!(p.jog(Axis::Z, [0; 3], -1.0).is_ok());
         // Y inversé : depuis l'origine machine, Y+ affiché sortirait vers le contact
         assert!(matches!(p.jog(Axis::Y, [0; 3], 1.0), Err(JogError::OutOfLimits { .. })));
-        assert_eq!(p.jog(Axis::Y, [0; 3], -1.0).map(|c| matches!(c, Command::MoveRel { pulses: [0, 40, 0], .. })), Ok(true));
+        assert_eq!(p.jog(Axis::Y, [0; 3], -1.0).map(|c| matches!(c, Command::MoveRel { pulses: [0, 100, 0], .. })), Ok(true));
+        // butées désactivées : plus rien n'est refusé
+        let free = Profile { soft_limits: false, ..Profile::default() };
+        assert!(free.jog(Axis::X, [0; 3], -5.0).is_ok());
+        // réactivées alors que l'axe est déjà au-delà : on peut revenir, pas s'éloigner
+        assert!(p.jog(Axis::X, [21_000, 0, 0], 205.0).is_ok());
+        assert!(p.jog(Axis::X, [21_000, 0, 0], 211.0).is_err());
+    }
+
+    #[test]
+    fn calibrage_au_reglet() {
+        // essais du 08/12/2026 : 40 imp./mm, 10 mm demandés, 4 mm parcourus
+        assert_eq!(calibrated(40.0, 10.0, 4.0), Ok(100.0));
+        assert_eq!(calibrated(100.0, 50.0, 50.0), Ok(100.0));
+        assert!(calibrated(100.0, 50.0, 0.0).is_err());
+        assert!(calibrated(100.0, f64::NAN, 5.0).is_err());
+        assert!(calibrated(100.0, 100.0, 0.1).is_err());
+        assert_eq!(nearest_screw(97.6), Some((100.0, 4.0)));
+        assert_eq!(nearest_screw(41.0), Some((40.0, 10.0)));
+        assert_eq!(nearest_screw(60.0), None);
+    }
+
+    #[test]
+    fn vitesse_plafonnee() {
+        let p = Profile { jog_speed: 50.0, ..Profile::default() };
+        assert_eq!(p.jog_speed_pulses(Axis::X), 2000);
     }
 
     #[test]
@@ -411,7 +484,9 @@ mod tests {
             Err(e) => panic!("{e}"),
         };
         assert_eq!(old.version, 0);
+        // les axes sans valeur reçoivent déjà 100 imp./mm : seules broche et axe Y changent
         assert_eq!(old.migrate().len(), 2);
+        assert_eq!(old.version, PROFILE_VERSION);
         assert_eq!(old.spindle.port, 2);
         assert!(old.axes[1].inverted);
         assert_eq!((old.axes[1].min_mm, old.axes[1].max_mm), (-175.0, 0.0));
@@ -424,12 +499,28 @@ mod tests {
     }
 
     #[test]
+    fn migration_40_vers_100() {
+        let mut p = Profile { version: 1, jog_speed: 29.5, ..Profile::default() };
+        p.axes[0].pulses_per_mm = 40.0;
+        p.axes[1].pulses_per_mm = 40.0;
+        p.axes[2].pulses_per_mm = 80.0;
+        assert_eq!(p.migrate().len(), 1);
+        assert_eq!(p.axes.each_ref().map(|a| a.pulses_per_mm), [100.0, 100.0, 80.0]);
+        assert_eq!(p.jog_speed, 12.0);
+        assert!(p.migrate().is_empty());
+        // 40 imp./mm choisi ensuite par l'opérateur : gardé
+        p.axes[0].pulses_per_mm = 40.0;
+        assert!(p.migrate().is_empty());
+        assert_eq!(p.axes[0].pulses_per_mm, 40.0);
+    }
+
+    #[test]
     fn exemple_spec_et_inversion() {
         let mut p = Profile { jog_speed: 10.0, soft_limits: false, ..Profile::default() };
-        assert_eq!(p.jog(Axis::X, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [40, 0, 0], speed: 400 }));
+        assert_eq!(p.jog(Axis::X, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [100, 0, 0], speed: 1000 }));
         p.axes[1].inverted = true;
-        assert_eq!(p.jog(Axis::Y, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [0, -40, 0], speed: 400 }));
-        assert!((p.to_mm(Axis::Y, -40) - 1.0).abs() < 1e-9);
+        assert_eq!(p.jog(Axis::Y, [0; 3], 1.0), Ok(Command::MoveRel { pulses: [0, -100, 0], speed: 1000 }));
+        assert!((p.to_mm(Axis::Y, -100) - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -466,7 +557,7 @@ mod tests {
         assert_eq!(p.set_step(3, 2.5), Ok(()));
         assert_eq!(p.steps, vec![0.1, 1.0, 2.5, 5.0]);
         assert!(p.set_step(0, 5.0).is_err());
-        assert!(p.set_step(0, 0.01).is_err());
+        assert!(p.set_step(0, 0.004).is_err());
         assert!(p.set_step(0, -1.0).is_err());
         assert!(p.set_step(9, 3.0).is_err());
     }

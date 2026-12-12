@@ -1,4 +1,4 @@
-Isel Jog - version test 0.1.0 bêta
+Isel Jog - version test 0.1.1 bêta
 ===================================
 
 Pilotage manuel des fraiseuses Isel à contrôleur IMC4 (Isel CPM 2018-TS) par un cordon
@@ -38,7 +38,7 @@ Avant de brancher la machine
 Machines supportées
 -------------------
 - Isel CPM 2018-TS (IMC4 V2.1) : liaison, prises d'origine, déplacements 3 axes et
-  broche validés le 03/12/2026 ; essais complets en cours.
+  broche validés les 03 et 08/12/2026, 100 impulsions par mm ; derniers essais en cours.
 - Autres machines Isel à contrôleur IMC4 : devraient fonctionner, sans garantie tant
   qu'elles n'ont pas été essayées.
 

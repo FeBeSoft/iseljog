@@ -27,12 +27,12 @@ use eframe::egui::{
 
 use isel_jog::isel::{Axis, AxisMask, Command, ErrorCode, Reply, printable};
 use isel_jog::journal::{Dir, Entry, Journal};
-use isel_jog::link::{Event, Link, LinkConfig, LinkError, Request};
+use isel_jog::link::{Event, Link, LinkConfig, LinkError, Request, StopHow};
 use isel_jog::emulator::Emulator;
 use isel_jog::port::{Port, PortInfo, SerialPortIo, SerialSettings, list_ports};
-use isel_jog::profile::{INPUT_CANDIDATES, Profile, SPINDLE_CANDIDATES, SpindleOutput, data_dir};
+use isel_jog::profile::{INPUT_CANDIDATES, Profile, SPINDLE_CANDIDATES, SpindleOutput, calibrated, data_dir, nearest_screw};
 
-use options::{AboutImages, Options, Page, VERSION};
+use options::{AboutImages, Options, Page};
 use widgets::*;
 
 const ICON_PNG: &[u8] = include_bytes!("../assets/isel_jog-256.png");
@@ -46,6 +46,10 @@ const UNLOCK_MAX_STEP: f64 = 1.0;
 const UNLOCK_MAX_TRAVEL: f64 = 10.0;
 /// Durée d'affichage de la flèche après un mouvement.
 const MOTION_FADE: f32 = 0.9;
+/// Durée maxi de la séquence d'arrêt ; au-delà, une nouvelle demande est toujours envoyée.
+const STOP_MAX: Duration = Duration::from_millis(1500);
+/// Bouton relâché pendant la répétition : un pas plus long que ceci est arrêté, les autres se terminent.
+const RELEASE_STOP: f64 = 1.0;
 
 /// Pourquoi une commande a été envoyée (pour exploiter sa réponse).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +61,8 @@ enum Purpose {
     Position,
     Spindle(bool),
     Origin(u8),
+    /// relecture après `@0n` : masque, compteur du contrôleur avant la commande
+    OriginCheck(u8, [i32; 3]),
     OutputTest,
     InputPoll,
     TestMode(bool),
@@ -69,6 +75,8 @@ struct Machine {
     referenced: [bool; 3],
     /// position en impulsions machine (connue après le zéro machine ou une lecture)
     pos: Option<[i32; 3]>,
+    /// position machine du zéro du compteur `@0P` : `@0n` remet ce compteur à zéro sur la CPM 2018
+    base: [i32; 3],
     /// cible de jog en mm machine (évite toute dérive d'arrondi)
     target: [f64; 3],
     spindle: bool,
@@ -92,6 +100,16 @@ struct Held {
 
 /// Touche du pavé : colonne, ligne, libellé, flèche, flèche en bas, axe, sens.
 type PadKey = (usize, usize, &'static str, (f32, f32), bool, Axis, f64);
+
+/// Réglage des impulsions par mm, avec l'aide d'une mesure au réglet.
+struct Calib {
+    /// valeurs saisies, appliquées par « Appliquer »
+    ppm: [f64; 3],
+    /// axe mesuré (`None` : les trois à la fois)
+    axis: Option<Axis>,
+    asked: f64,
+    measured: f64,
+}
 
 /// Saisie d'un pas (clic droit sur un pas).
 struct StepEdit {
@@ -126,6 +144,8 @@ enum Act {
     Spindle(bool),
     Step(usize),
     EditStep(usize, Pos2),
+    OpenCalib,
+    SoftLimits(bool),
     PauseRec,
 }
 
@@ -162,6 +182,11 @@ struct App {
     last_warn: bool,
     step: usize,
     step_edit: Option<StepEdit>,
+    calib: Option<Calib>,
+    /// arrêt demandé, compte rendu attendu
+    stopping: Option<Instant>,
+    /// l'arrêt en cours vient de l'opérateur : la broche est coupée ensuite
+    stop_cuts_spindle: bool,
     motion: Option<(Axis, f32, Instant)>,
     options: Option<Options>,
     show_io: bool,
@@ -180,14 +205,19 @@ struct App {
 impl App {
     fn new() -> Self {
         let (profile, msg) = Profile::load();
+        let mut app = Self::with_profile(profile, msg);
+        app.journal.start_file(&data_dir().join("trames"), &format!("Isel Jog {} - machine « {} »", about::version_label(), app.profile.name));
+        app
+    }
+
+    /// Sans fichier de trames (aussi utilisé par les tests).
+    fn with_profile(profile: Profile, msg: Option<String>) -> Self {
         let ports = list_ports();
         let port_choice = if !profile.port.is_empty() && ports.iter().any(|p| p.name == profile.port) {
             profile.port.clone()
         } else {
             ports.first().map(|p| p.name.clone()).unwrap_or_default()
         };
-        let mut journal = Journal::new(1);
-        journal.start_file(&data_dir().join("trames"), &format!("Isel Jog {VERSION} - machine « {} »", profile.name));
         let input_port = profile.input_port;
         let step = profile.steps.iter().position(|s| (*s - 1.0).abs() < 1e-9).unwrap_or(0);
         Self {
@@ -200,7 +230,7 @@ impl App {
             org: None,
             queue: VecDeque::new(),
             in_flight: None,
-            journal,
+            journal: Journal::new(1),
             rec_paused: false,
             rec_bytes: 0,
             held: None,
@@ -217,6 +247,9 @@ impl App {
             last_warn: false,
             step,
             step_edit: None,
+            calib: None,
+            stopping: None,
+            stop_cuts_spindle: false,
             motion: None,
             options: None,
             show_io: false,
@@ -237,8 +270,13 @@ impl App {
         self.link.is_some()
     }
 
+    /// Séquence d'arrêt en cours dans la liaison.
+    fn stopping(&self) -> bool {
+        self.stopping.is_some_and(|t| t.elapsed() < STOP_MAX)
+    }
+
     fn idle(&self) -> bool {
-        self.connected() && self.in_flight.is_none() && self.queue.is_empty() && !self.closing
+        self.connected() && !self.stopping() && self.in_flight.is_none() && self.queue.is_empty() && !self.closing
     }
 
     fn record(&mut self, e: Entry) {
@@ -310,6 +348,7 @@ impl App {
         self.org = None;
         self.queue.clear();
         self.in_flight = None;
+        self.stopping = None;
         self.closing = false;
         self.unlock = false;
         self.error = None;
@@ -410,21 +449,27 @@ impl App {
                     };
                     self.done(cmd, purpose, result);
                 }
-                Event::Stopped { confirmed, used_break } => {
-                    let how = match (confirmed, used_break) {
-                        (true, _) => "arrêt confirmé par le contrôleur (F)",
-                        (false, true) => "arrêt par 255 (Break) : position à vérifier",
-                        (false, false) => "arrêt sans confirmation",
-                    };
-                    self.info(format!("{how}."));
+                Event::Stopped { how, moving } => {
+                    self.stopping = None;
+                    if moving && how == StopHow::Break {
+                        self.fail(stop_text(how, moving));
+                    } else {
+                        self.info(stop_text(how, moving));
+                    }
                     self.last_cmd = "<FD>".to_owned();
-                    self.last_ans = if confirmed { "F".to_owned() } else { "aucune".to_owned() };
+                    self.last_ans = match how {
+                        StopHow::UserStop => "F",
+                        StopHow::Ack => "0",
+                        StopHow::Break => "aucune, 255 envoyé",
+                    }
+                    .to_owned();
+                    self.last_warn = moving && how == StopHow::Break;
                     self.queue.clear();
-                    if self.m.spindle {
+                    if self.m.spindle && self.stop_cuts_spindle {
                         self.enqueue(self.profile.spindle.command(false), Purpose::Spindle(false));
                     }
                     if self.m.initialised {
-                        self.enqueue(Command::ReadPosition, Purpose::Position);
+                        self.enqueue(Command::ReadPosition, Purpose::Plain);
                     }
                 }
                 Event::Unsolicited(bytes) => self.unsolicited(&bytes),
@@ -434,6 +479,7 @@ impl App {
                     }
                     self.link = None;
                     self.in_flight = None;
+                    self.stopping = None;
                     self.queue.clear();
                     self.closing = false;
                 }
@@ -488,11 +534,19 @@ impl App {
             }
             Reply::Ok => self.reply_ok(&cmd, purpose),
             Reply::Position(p) => {
-                self.m.pos = Some(p);
-                for a in Axis::ALL {
-                    self.m.target[a.index()] = self.profile.to_mm(a, p[a.index()]);
+                if let Purpose::OriginCheck(mask, before) = purpose {
+                    // un contrôleur qui garde son compteur après @0n ne décale rien
+                    for a in Axis::ALL {
+                        let i = a.index();
+                        if mask & a.bit() != 0 && p[i] == before[i] && p[i] != 0 {
+                            self.m.base[i] -= before[i];
+                        }
+                    }
+                } else if purpose == Purpose::Position {
+                    self.status = "Position lue.".to_owned();
                 }
-                self.status = "Position lue.".to_owned();
+                self.m.pos = Some([0, 1, 2].map(|i: usize| self.m.base[i].saturating_add(p[i])));
+                self.sync_target();
             }
             Reply::Text(t) => match purpose {
                 Purpose::InputPoll => {
@@ -527,6 +581,7 @@ impl App {
                 self.m.referenced[a.index()] = true;
                 let mut p = self.m.pos.unwrap_or_default();
                 p[a.index()] = 0;
+                self.m.base[a.index()] = 0;
                 self.m.pos = Some(p);
                 self.m.target[a.index()] = 0.0;
                 if self.m.referenced() {
@@ -539,7 +594,10 @@ impl App {
                     let mut p = self.m.pos.unwrap_or_default();
                     p[axis.index()] += pulses[axis.index()];
                     self.m.pos = Some(p);
-                    self.m.target[axis.index()] = target;
+                    // cible gardée en mm ; recalculée si les imp./mm ont changé pendant le mouvement
+                    let seen = self.profile.to_mm(axis, p[axis.index()]);
+                    let one = 1.0 / self.profile.axis(axis).pulses_per_mm.max(1e-6);
+                    self.m.target[axis.index()] = if (seen - target).abs() <= one { target } else { seen };
                     if self.unlock {
                         self.unlock_travel[axis.index()] += self.profile.to_mm(axis, pulses[axis.index()]).abs();
                     }
@@ -548,12 +606,15 @@ impl App {
             Purpose::Origin(mask) => {
                 if let Some(pos) = self.m.pos {
                     let mut o = self.org.unwrap_or_default();
+                    let before = [0, 1, 2].map(|i: usize| pos[i].saturating_sub(self.m.base[i]));
                     for a in Axis::ALL {
                         if mask & a.bit() != 0 {
                             o[a.index()] = pos[a.index()];
+                            self.m.base[a.index()] = pos[a.index()];
                         }
                     }
                     self.org = Some(o);
+                    self.enqueue(Command::ReadPosition, Purpose::OriginCheck(mask, before));
                     self.status = "Origine pièce fixée.".to_owned();
                 }
             }
@@ -561,7 +622,7 @@ impl App {
                 self.m.spindle = on;
                 self.status = format!("Broche {}.", if on { "en marche" } else { "arrêtée" });
             }
-            Purpose::TestMode(_) | Purpose::OutputTest | Purpose::Plain | Purpose::Position | Purpose::InputPoll => {}
+            Purpose::TestMode(_) | Purpose::OutputTest | Purpose::Plain | Purpose::Position | Purpose::OriginCheck(..) | Purpose::InputPoll => {}
         }
     }
 
@@ -596,9 +657,18 @@ impl App {
             }
         }
         if code.is_power() {
-            self.m.initialised = false;
-            self.m.referenced = [false; 3];
-            text.push_str(". La commande numérique est hors tension ou vient d'être réarmée : refaire « Initialiser » puis le zéro machine.");
+            self.power_lost();
+            text = if code.0 == b'8' {
+                format!(
+                    "{} : code 8, commande numérique inactive. Désengager l'arrêt d'urgence, appuyer sur POWER, puis refaire « Initialiser » et le zéro machine.",
+                    cmd.label()
+                )
+            } else {
+                format!(
+                    "{} : code 9, arrêt d'urgence ou commande numérique hors tension. Désengager l'arrêt d'urgence, appuyer sur POWER, puis refaire « Initialiser » et le zéro machine.",
+                    cmd.label()
+                )
+            };
         }
         if code.is_cover_open() {
             text.push_str(". Fermer le capot avant tout mouvement.");
@@ -606,6 +676,28 @@ impl App {
         self.fail(text);
         if cmd.is_motion() && self.m.initialised && !code.is_user_stop() {
             self.enqueue(Command::ReadPosition, Purpose::Position);
+        }
+    }
+
+    /// Arrêt d'urgence ou mise hors tension (codes 8 et 9) : initialisation, zéro et position sont perdus.
+    fn power_lost(&mut self) {
+        self.queue.clear();
+        self.block_held();
+        self.input_poll = false;
+        self.unlock = false;
+        self.twos = 0;
+        self.m.initialised = false;
+        self.m.referenced = [false; 3];
+        self.m.pos = None;
+        self.m.base = [0; 3];
+    }
+
+    /// Cibles de jog recalculées depuis la position connue.
+    fn sync_target(&mut self) {
+        if let Some(p) = self.m.pos {
+            for a in Axis::ALL {
+                self.m.target[a.index()] = self.profile.to_mm(a, p[a.index()]);
+            }
         }
     }
 
@@ -621,21 +713,19 @@ impl App {
     fn unsolicited(&mut self, bytes: &[u8]) {
         let text = printable(bytes);
         let trimmed: Vec<u8> = bytes.iter().copied().filter(|b| !matches!(b, b'\r' | b'\n' | b' ' | 0)).collect();
-        if trimmed == b"9" {
-            // la CPM 2018 envoie 9 quand la commande numérique redevient prête (essai du 03/12/2026)
-            self.queue.clear();
-            self.block_held();
-            self.m.initialised = false;
-            self.m.referenced = [false; 3];
-            if self.unlock {
-                self.unlock = false;
-            }
-            self.twos = 0;
+        if let Some(last) = power_message(&trimmed) {
+            // essais des 03 et 08/12/2026 : 9 (parfois répété) à l'arrêt d'urgence et au réarmement,
+            // 8 tant que POWER n'a pas été réappuyé
+            self.power_lost();
             self.last_cmd = "aucune (message spontané)".to_owned();
-            self.last_ans = "9".to_owned();
+            self.last_ans = text;
             self.last_warn = true;
             self.error = None;
-            self.info("Message 9 du contrôleur : la commande numérique vient d'être mise sous tension ou réarmée. Refaire « Initialiser » puis le zéro machine.");
+            self.info(if last == b'8' {
+                "Message 8 du contrôleur : commande numérique inactive. Désengager l'arrêt d'urgence, appuyer sur POWER, puis « Initialiser » et zéro machine."
+            } else {
+                "Message 9 du contrôleur : arrêt d'urgence ou mise sous tension. Arrêt d'urgence désengagé et POWER appuyé, refaire « Initialiser » puis le zéro machine."
+            });
         } else {
             self.record(Entry::message(Dir::Warn, format!("octets reçus sans commande : {text}")));
             self.status = format!("Octets reçus sans commande : {text}");
@@ -647,6 +737,10 @@ impl App {
     fn initialise(&mut self) {
         self.error = None;
         self.enqueue(Command::Init(AxisMask::XYZ), Purpose::Init);
+        if self.m.spindle {
+            // broche en marche avant l'arrêt d'urgence : elle ne doit pas repartir au réarmement
+            self.enqueue(self.profile.spindle.command(false), Purpose::Spindle(false));
+        }
         self.enqueue(Command::Version, Purpose::Init);
         self.enqueue(Command::RefSpeed(self.profile.ref_speeds()), Purpose::Init);
         for o in self.profile.init_outputs.clone() {
@@ -743,13 +837,40 @@ impl App {
         }
     }
 
+    /// Arrêt d'urgence logiciel (bouton ou Échap) : mouvement arrêté, broche coupée.
     fn stop(&mut self) {
+        self.input_poll = false;
+        self.stop_cuts_spindle = true;
+        self.halt("arrêt d'urgence logiciel demandé par l'opérateur");
+    }
+
+    /// Envoie la séquence d'arrêt, une seule à la fois : appuyer plusieurs fois n'en empile pas.
+    fn halt(&mut self, why: &str) {
         self.queue.clear();
         self.block_held();
-        self.input_poll = false;
+        if self.stopping() {
+            return;
+        }
         if let Some(l) = &self.link {
             l.request(Request::Stop);
-            self.record(Entry::message(Dir::Warn, "arrêt d'urgence logiciel demandé par l'opérateur"));
+            self.stopping = Some(Instant::now());
+            self.record(Entry::message(Dir::Warn, why));
+        }
+    }
+
+    /// Remplace les réglages : la position en impulsions reste, les mm sont recalculés.
+    fn apply_profile(&mut self, p: Profile) {
+        self.profile = p;
+        self.sync_target();
+        if self.step >= self.profile.steps.len() {
+            self.step = 0;
+        }
+        match self.profile.save() {
+            Ok(path) => self.status = format!("Réglages enregistrés : {}", path.display()),
+            Err(e) => self.error = Some(format!("réglages non enregistrés : {e}")),
+        }
+        if let Some(l) = &self.link {
+            l.request(Request::Config(self.link_config()));
         }
     }
 
@@ -809,9 +930,11 @@ impl App {
             (Some(_), Some(_)) => {}
             (None, Some(h)) => {
                 self.held = None;
-                // au relâchement d'une répétition à grand pas, le pas en cours est arrêté
-                if h.repeating && self.step_mm() >= 5.0 && matches!(self.in_flight, Some((_, Purpose::Jog { .. }, _))) {
-                    self.stop();
+                // au relâchement d'une répétition, un pas long est arrêté ; un pas court se termine
+                let secs = self.step_mm() / self.profile.jog_speed.max(0.01);
+                if h.repeating && secs > RELEASE_STOP && matches!(self.in_flight, Some((_, Purpose::Jog { .. }, _))) && !self.stopping() {
+                    self.stop_cuts_spindle = false;
+                    self.halt("bouton relâché : arrêt du pas en cours");
                 }
             }
             (None, None) => {}
@@ -849,6 +972,14 @@ impl App {
             Act::EditStep(i, at) => {
                 let v = self.profile.steps.get(i).copied().unwrap_or(1.0);
                 self.step_edit = Some(StepEdit { index: i, text: fmt_step(v), error: None, at, focus: true });
+            }
+            Act::OpenCalib => self.calib = Some(Calib { ppm: [0, 1, 2].map(|i: usize| self.profile.axes[i].pulses_per_mm), axis: None, asked: 50.0, measured: 50.0 }),
+            Act::SoftLimits(on) => {
+                self.profile.soft_limits = on;
+                self.info(if on { "Butées logicielles actives." } else { "Butées logicielles désactivées : seuls les fins de course de la machine arrêtent les axes." });
+                if let Err(e) = self.profile.save() {
+                    self.error = Some(format!("réglages non enregistrés : {e}"));
+                }
             }
             Act::PauseRec => self.toggle_pause(),
         }
@@ -888,7 +1019,7 @@ impl App {
                 ui.label(RichText::new("Jog").font(bold(25.0)).color(BLUE));
             });
             if wide {
-                ui.label(RichText::new(format!("MakerCraft · v{VERSION}")).size(12.5).color(MUTED));
+                ui.label(RichText::new(format!("MakerCraft · {}", about::version_label())).size(12.5).color(MUTED));
             }
             Frame::new().fill(PANEL2).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(12, 4)).show(
                 ui,
@@ -1150,6 +1281,8 @@ impl App {
             "Déblocage actif : refaire le zéro machine ensuite."
         } else if !self.m.referenced() {
             "Faire le zéro machine avant de déplacer."
+        } else if !self.profile.soft_limits {
+            "Butées logicielles désactivées : surveiller les fins de course."
         } else {
             "Clic : un pas. Bouton maintenu : pas répétés."
         };
@@ -1158,14 +1291,31 @@ impl App {
             Align2::RIGHT_CENTER,
             hint,
             regular(13.0),
-            if self.m.initialised && !self.m.referenced() && !self.unlock { WARN } else { MUTED },
+            if self.m.initialised && !self.unlock && (!self.m.referenced() || !self.profile.soft_limits) { WARN } else { MUTED },
         );
         // pas
         let y_pas = inner.top() + 34.0;
         let pas_g = p.text(pos2(inner.left(), y_pas), Align2::LEFT_CENTER, "PAS", bold(12.5), MUTED);
         p.text(pos2(pas_g.right() + 10.0, y_pas), Align2::LEFT_CENTER, "clic droit sur un pas pour le modifier", regular(12.5), MUTED);
+        // à droite de la même ligne : butées logicielles et impulsions par mm
+        let row = Rect::from_min_max(pos2(pas_g.right() + 260.0, y_pas - 13.0), pos2(inner.right(), y_pas + 13.0));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
+        c.spacing_mut().interact_size.y = 24.0;
+        c.spacing_mut().button_padding = vec2(10.0, 2.0);
+        c.spacing_mut().item_spacing.x = 8.0;
+        let mut on = self.profile.soft_limits;
+        let t = toggle(&mut c, &mut on, true);
+        t.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, "Butées logicielles"));
+        if t.on_hover_text("Refuse les pas qui sortiraient de la course réglée (Options, machine, Axes). Désactivées : seuls les contacts de la machine arrêtent l'axe.").changed() {
+            acts.push(Act::SoftLimits(on));
+        }
+        c.label(RichText::new("Butées logicielles").size(13.0).color(if on { TEXT } else { WARN }));
+        c.add_space(8.0);
+        if c.button(RichText::new("Impulsions par mm").size(13.0)).on_hover_text("Régler les impulsions par mm d'après une mesure au réglet").clicked() {
+            acts.push(Act::OpenCalib);
+        }
         let sh = (r.height() * 0.11).clamp(38.0, 56.0);
-        let steps_r = Rect::from_min_size(pos2(inner.left(), y_pas + 14.0), vec2(inner.width(), sh));
+        let steps_r = Rect::from_min_size(pos2(inner.left(), y_pas + 18.0), vec2(inner.width(), sh));
         let steps = self.steps();
         let sw = (steps_r.width() - 3.0 * 12.0) / 4.0;
         let sfs = (sh * 0.42).clamp(15.0, 22.0);
@@ -1190,21 +1340,27 @@ impl App {
         let lg = p.text(pos2(speed_r.left(), speed_r.center().y), Align2::LEFT_CENTER, "VITESSE", bold(12.5), MUTED);
         let val_w = 170.0;
         let vr = Rect::from_min_max(pos2(speed_r.right() - val_w, speed_r.top()), speed_r.max);
-        let speed = self.profile.jog_speed;
-        let ppm = self.profile.axis(Axis::X).pulses_per_mm;
+        let max_speed = self.profile.max_jog_speed.max(0.5);
+        let speed = self.profile.jog_speed.min(max_speed);
+        let ppm = self.profile.axes.each_ref().map(|a| a.pulses_per_mm);
+        let detail = if ppm.iter().all(|v| *v == ppm[0]) {
+            format!("{} imp/s à {} imp/mm", (speed * ppm[0]).round(), fmt_step(ppm[0]))
+        } else {
+            format!("{} imp/mm", ppm.map(fmt_step).join(" / "))
+        };
         let vg = p.text(pos2(vr.right(), vr.top() + 12.0), Align2::RIGHT_CENTER, "mm/s", regular(13.0), MUTED);
         p.text(pos2(vg.left() - 4.0, vr.top() + 12.0), Align2::RIGHT_CENTER, fmt_dec(speed, 1), mono(22.0), TEXT);
         p.text(
             pos2(vr.right(), vr.bottom() - 4.0),
             Align2::RIGHT_BOTTOM,
-            format!("{} imp/s à {} imp/mm", (speed * ppm).round(), fmt_dec(ppm, 0)),
+            detail,
             mono(11.5),
             MUTED,
         );
         let slider_r = Rect::from_min_max(pos2(lg.right() + 18.0, speed_r.top()), pos2(vr.left() - 18.0, speed_r.bottom()));
         let mut child = ui.new_child(UiBuilder::new().max_rect(slider_r).layout(Layout::left_to_right(Align::Center)));
         child.spacing_mut().slider_width = slider_r.width();
-        let resp = child.add(egui::Slider::new(&mut self.profile.jog_speed, 0.5..=50.0).step_by(0.5).show_value(false).trailing_fill(true));
+        let resp = child.add(egui::Slider::new(&mut self.profile.jog_speed, 0.5..=max_speed).step_by(0.5).show_value(false).trailing_fill(true));
         if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
             let _ = self.profile.save();
         }
@@ -1515,6 +1671,124 @@ impl App {
         }
     }
 
+    /// Fenêtre « Impulsions par mm » : saisie directe, ou calcul d'après une mesure au réglet.
+    fn calib_window(&mut self, ctx: &egui::Context) {
+        let Some(grad) = self.tex.as_ref().map(|t| t.grad.id()) else { return };
+        let free = !self.connected() || self.idle();
+        let current = self.profile.axes.each_ref().map(|a| a.pulses_per_mm);
+        let Some(cal) = &mut self.calib else { return };
+        let mut close = false;
+        let mut apply = false;
+        let modal = egui::Modal::new(Id::new("calibrage"))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0, Color32::from_rgb(0x34, 0x3a, 0x66)))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Impulsions par mm").font(bold(20.0)).color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::hover());
+                        if (OutlineButton { icon: Some(Icon::Close), name: "Fermer", ..OutlineButton::new("") }).show(ui, r, grad).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.label(RichText::new("100 sur la CPM 2018-TS (vis de 4 mm), 40 avec une vis de 10 mm.").size(12.5).color(MUTED));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    for (a, c) in Axis::ALL.into_iter().zip([AX_X, AX_Y, AX_Z]) {
+                        ui.label(RichText::new(a.name()).font(bold(17.0)).color(c));
+                        ui.add(egui::DragValue::new(&mut cal.ppm[a.index()]).speed(0.1).range(1.0..=2000.0).max_decimals(3));
+                        ui.add_space(14.0);
+                    }
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label(RichText::new("D'après une mesure").font(bold(15.0)).color(TEXT));
+                ui.label(
+                    RichText::new("Repérer la position, déplacer l'axe du plus long trajet possible (50 mm ou plus, toujours dans le même sens), mesurer au réglet.")
+                        .size(12.5)
+                        .color(MUTED),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Axe mesuré");
+                    for a in Axis::ALL {
+                        ui.selectable_value(&mut cal.axis, Some(a), a.name());
+                    }
+                    ui.selectable_value(&mut cal.axis, None, "les trois");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Demandé");
+                    ui.add(egui::DragValue::new(&mut cal.asked).speed(0.5).range(0.0..=1000.0).max_decimals(2).suffix(" mm"));
+                    ui.add_space(14.0);
+                    ui.label("Mesuré");
+                    ui.add(egui::DragValue::new(&mut cal.measured).speed(0.1).range(0.0..=1000.0).max_decimals(2).suffix(" mm"));
+                });
+                // le trajet mesuré a été fait avec les réglages en service, pas avec la saisie ci-dessus
+                let from = current[cal.axis.map_or(0, Axis::index)];
+                let mut chosen = None;
+                if cal.axis.is_none() && current.iter().any(|v| *v != current[0]) {
+                    ui.label(RichText::new("Les axes ont des réglages différents : mesurer et régler un axe à la fois.").color(WARN));
+                } else {
+                    match calibrated(from, cal.asked, cal.measured) {
+                        Ok(v) => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(format!("Résultat : {} imp./mm", fmt_step(v))).font(bold(14.5)).color(TEXT));
+                                let screw = nearest_screw(v);
+                                if let Some((std, pitch)) = screw
+                                    && ui.button(format!("Prendre {} (vis de {} mm)", fmt_step(std), fmt_step(pitch))).clicked()
+                                {
+                                    chosen = Some(std);
+                                }
+                                if screw.is_none_or(|s| s.0 != v) && ui.button(format!("Prendre {}", fmt_step(v))).clicked() {
+                                    chosen = Some(v);
+                                }
+                            });
+                        }
+                        Err(e) => {
+                            ui.label(RichText::new(e).color(WARN));
+                        }
+                    }
+                }
+                if let Some(v) = chosen {
+                    match cal.axis {
+                        Some(a) => cal.ppm[a.index()] = v,
+                        None => cal.ppm = [v; 3],
+                    }
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(free && cal.ppm != current, egui::Button::new("Appliquer")).clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Annuler").clicked() {
+                        close = true;
+                    }
+                    if !free {
+                        ui.label(RichText::new("Attendre la fin du mouvement.").color(WARN));
+                    }
+                });
+            });
+        if apply {
+            let mut p = self.profile.clone();
+            for (a, v) in p.axes.iter_mut().zip(cal.ppm) {
+                a.pulses_per_mm = v;
+            }
+            let text = format!("Impulsions par mm : X {}, Y {}, Z {}.", fmt_step(cal.ppm[0]), fmt_step(cal.ppm[1]), fmt_step(cal.ppm[2]));
+            self.apply_profile(p);
+            self.info(text);
+        }
+        if apply || close || modal.should_close() {
+            self.calib = None;
+        }
+    }
+
     fn io_window(&mut self, ctx: &egui::Context) {
         let Some(grad) = self.tex.as_ref().map(|t| t.grad.id()) else { return };
         let idle = self.idle() && self.m.initialised;
@@ -1543,7 +1817,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.label(RichText::new("Sortie broche").font(bold(15.0)).color(TEXT));
-                ui.label(RichText::new("On ignore encore quel port commande la broche de la CPM : essayer les candidats un par un.").size(12.5).color(MUTED));
+                ui.label(RichText::new("CPM 2018-TS : candidat A (port 2). Autre machine : essayer les candidats un par un.").size(12.5).color(MUTED));
                 let names: Vec<String> = SPINDLE_CANDIDATES
                     .iter()
                     .map(|(n, s, why)| format!("{n} : @0B{},{} / @0B{},{} ({why})", s.port, s.on, s.port, s.off))
@@ -1645,13 +1919,14 @@ impl eframe::App for App {
                 Ok("options") => self.options = Some(Options::new(&self.profile, Page::Machine)),
                 Ok("apropos") => self.options = Some(Options::new(&self.profile, Page::About)),
                 Ok("test-es") => self.show_io = true,
+                Ok("impulsions") => self.run(Act::OpenCalib, &ctx),
                 Ok("pas") => self.run(Act::EditStep(1, pos2(300.0, 330.0)), &ctx),
                 _ => {}
             }
         }
         self.drain_events();
         // Échap : arrêt d'urgence logiciel, sauf si une saisie ou une fenêtre l'utilise
-        if self.step_edit.is_none() && self.options.is_none() && !self.show_io && ctx.input(|i| i.key_pressed(Key::Escape)) && self.connected() {
+        if self.step_edit.is_none() && self.calib.is_none() && self.options.is_none() && !self.show_io && ctx.input(|i| i.key_pressed(Key::Escape)) && self.connected() {
             self.stop();
         }
         if self.input_poll && self.idle() && self.m.initialised && self.last_poll.elapsed() >= Duration::from_millis(500) {
@@ -1672,6 +1947,9 @@ impl eframe::App for App {
             self.run(a, &ctx);
         }
         self.step_popup(&ctx);
+        if self.calib.is_some() {
+            self.calib_window(&ctx);
+        }
         if let Some(mut opt) = self.options.take() {
             let imgs = self.tex.as_ref().map(|t| AboutImages { icon: t.icon.as_ref(), photo: t.photo.as_ref() });
             let grad = self.tex.as_ref().map(|t| t.grad.id()).unwrap_or_default();
@@ -1683,17 +1961,7 @@ impl eframe::App for App {
                 options::Action::None => self.options = Some(opt),
                 options::Action::Close => {}
                 options::Action::Apply(p) => {
-                    self.profile = *p;
-                    if self.step >= self.profile.steps.len() {
-                        self.step = 0;
-                    }
-                    match self.profile.save() {
-                        Ok(path) => self.status = format!("Réglages enregistrés : {}", path.display()),
-                        Err(e) => self.error = Some(format!("réglages non enregistrés : {e}")),
-                    }
-                    if let Some(l) = &self.link {
-                        l.request(Request::Config(self.link_config()));
-                    }
+                    self.apply_profile(*p);
                 }
             }
         }
@@ -1702,7 +1970,7 @@ impl eframe::App for App {
         }
         self.pump_queue();
         let anim = self.motion.is_some_and(|(_, _, t)| t.elapsed().as_secs_f32() < MOTION_FADE + 0.1);
-        if self.in_flight.is_some() || self.held.is_some() || self.input_poll || !self.queue.is_empty() || anim {
+        if self.in_flight.is_some() || self.stopping() || self.held.is_some() || self.input_poll || !self.queue.is_empty() || anim {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
@@ -1719,6 +1987,22 @@ impl eframe::App for App {
         self.record(Entry::message(Dir::Info, "fermeture de l'application"));
         self.journal.close_file();
     }
+}
+
+/// Compte rendu d'un arrêt.
+fn stop_text(how: StopHow, moving: bool) -> &'static str {
+    match (how, moving) {
+        (StopHow::UserStop, _) => "Arrêt confirmé par le contrôleur (F).",
+        (StopHow::Ack, true) => "Le mouvement était déjà terminé à l'arrêt (réponse 0).",
+        (StopHow::Ack, false) => "Arrêt envoyé (réponse 0) : aucun mouvement en cours.",
+        (StopHow::Break, true) => "Arrêt par 255 (Break), sans rampe : des pas ont pu être perdus, refaire le zéro machine.",
+        (StopHow::Break, false) => "Arrêt envoyé : aucun mouvement en cours.",
+    }
+}
+
+/// Octets spontanés faits seulement de `8` et de `9` : le dernier donne l'état de la commande numérique.
+fn power_message(bytes: &[u8]) -> Option<u8> {
+    if bytes.iter().all(|b| matches!(b, b'8' | b'9')) { bytes.last().copied() } else { None }
 }
 
 fn led(ui: &mut Ui, on: bool) {
@@ -1875,6 +2159,65 @@ mod tests {
         assert_eq!(fmt_mm(0.0), "+0,00");
         assert_eq!(group(1234567), "1\u{202f}234\u{202f}567");
         assert_eq!(short("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn messages_spontanes() {
+        // trames du 08/12/2026
+        assert_eq!(power_message(b"9"), Some(b'9'));
+        assert_eq!(power_message(b"99999"), Some(b'9'));
+        assert_eq!(power_message(b"98"), Some(b'8'));
+        assert_eq!(power_message(b"0"), None);
+        assert_eq!(power_message(b""), None);
+    }
+
+    /// Application reliée à l'émulateur, sans fenêtre ni fichier.
+    fn app_on_emulator() -> App {
+        let mut app = App::with_profile(Profile { jog_speed: 20.0, ..Profile::default() }, None);
+        app.profile.axes.iter_mut().for_each(|a| a.ref_speed = 20_000);
+        app.link = Some(Link::start(Box::new(Emulator::new()), app.link_config(), || {}));
+        app
+    }
+
+    fn settle(app: &mut App) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            app.drain_events();
+            app.pump_queue();
+            if app.idle() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("la file ne se vide pas");
+    }
+
+    #[test]
+    fn position_machine_gardee_apres_origine_piece() {
+        let mut app = app_on_emulator();
+        app.initialise();
+        settle(&mut app);
+        app.reference();
+        settle(&mut app);
+        app.step = app.profile.steps.len() - 1; // 10 mm
+        assert!(app.jog(Axis::X, 1.0));
+        settle(&mut app);
+        app.set_origin(7);
+        settle(&mut app);
+        assert!(app.jog(Axis::X, 1.0));
+        settle(&mut app);
+        // @0P compte maintenant depuis l'origine pièce : la position machine doit rester juste
+        app.enqueue(Command::ReadPosition, Purpose::Position);
+        settle(&mut app);
+        assert_eq!(app.m.pos, Some([2000, 0, 0]));
+        assert_eq!(app.org, Some([1000, 0, 0]));
+        assert!((app.m.target[0] - 20.0).abs() < 1e-9);
+        // un arrêt au repos ne fausse rien, même demandé plusieurs fois
+        app.stop();
+        app.stop();
+        settle(&mut app);
+        assert_eq!(app.m.pos, Some([2000, 0, 0]));
+        assert!(app.m.referenced());
     }
 
     #[test]

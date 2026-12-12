@@ -56,7 +56,7 @@ Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
 
 | Machine | Contrôleur | État |
 | --- | --- | --- |
-| Isel CPM 2018-TS | IMC4 V2.1 (1997) | liaison, prises d'origine, déplacements 3 axes et broche validés le 03/12/2026 ; essais complets en cours |
+| Isel CPM 2018-TS | IMC4 V2.1 (1997) | liaison, prises d'origine, déplacements 3 axes et broche validés les 03 et 08/12/2026, 100 imp./mm ; derniers essais en cours |
 
 D'autres machines Isel à contrôleur IMC4 devraient fonctionner, sans garantie tant qu'elles
 n'ont pas été essayées.
@@ -123,12 +123,16 @@ nettement négative par rapport à la broche 5 (masse).
   triés), pavé X / Y avec le retour à l'origine pièce au centre, Z+ / Z-, broche (marche,
   arrêt, autorisation), vitesse en mm/s. Bouton maintenu : pas répétés, un seul en vol ;
   la répétition s'arrête à la première réponse autre que `0`, jusqu'au relâchement du bouton.
+  « Butées logicielles » les active ou les désactive. Désactivées, seuls les contacts de fin de
+  course de la machine arrêtent les axes. « Impulsions par mm » règle chaque axe, au besoin
+  d'après un trajet mesuré au réglet.
 - **Barre d'outils** : Initialiser (`@07 @0V @0d`), Zéro machine (`@0R4 @0R2 @0R1`),
   Lire position (`@0P`), Déblocage (`@0T1` : pas de 1 mm, 10 mm de course maxi par axe, un
   sens qui répond `2` est refusé ensuite), Test E/S (sorties broche, entrées).
 - **Messages de la machine** : le code `2` cite le fin de course, l'arrêt d'urgence, la touche
-  STOP et le capot ; un `9` reçu sans commande est la remise sous tension (refaire Initialiser
-  et le zéro machine) ; une commande qui revient telle quelle signale un câble rebouclé.
+  STOP et le capot ; `9` signale l'arrêt d'urgence ou la remise sous tension, `8` une commande
+  numérique inactive (POWER pas encore réappuyé) : dans les deux cas, refaire Initialiser et le
+  zéro machine ; une commande qui revient telle quelle signale un câble rebouclé.
 - **Vue de la machine** : la CPM 2018 et une flèche sur la pièce qui bouge (la broche pour X
   et Z, la table pour Y), avec le trièdre direct de la pièce (Y vers le fond). Sur la CPM,
   l'axe Y est inversé par défaut : Y+ éloigne l'outil de l'opérateur.
@@ -151,8 +155,8 @@ nettement négative par rapport à la broche 5 (masse).
 2. Machine sous tension, capot fermé, broche arrêtée, main sur l'arrêt d'urgence.
 3. Choisir le port COM, « Connecter », puis « Initialiser » : la réponse doit être `0`.
 4. « Zéro machine ».
-5. Pas de 10 mm en X+, puis mesurer : 40 imp./mm correspond à une vis de 10 mm, 100 imp./mm
-   à une vis de 4 mm. Corriger dans Options, machine, Axes.
+5. Avancer de 50 mm en X+, puis mesurer. Le réglage de départ est 100 imp./mm (vis de 4 mm,
+   CPM 2018-TS) ; une vis de 10 mm demande 40 imp./mm. Corriger avec « Impulsions par mm ».
 6. Si un pas est refusé dans le bon sens, inverser les butées de l'axe.
 
 Le plan complet des essais (26 essais, à imprimer) est dans `docs/essais/`.
@@ -166,7 +170,7 @@ cargo test
 ```
 
 Pour les captures d'écran automatiques : `ISEL_JOG_TAILLE=1180x760` (taille de départ) et
-`ISEL_JOG_ECRAN=options|apropos|test-es|pas` (fenêtre ouverte au démarrage).
+`ISEL_JOG_ECRAN=options|apropos|test-es|pas|impulsions` (fenêtre ouverte au démarrage).
 Pour essayer sans machine : `ISEL_JOG_EMULATEUR=1` (« Connecter » ouvre l'émulateur au lieu du
 port), `ISEL_JOG_EMULATEUR=9` (remise sous tension simulée 5 s après) ou
 `ISEL_JOG_EMULATEUR=echo` (câble rebouclé).

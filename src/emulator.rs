@@ -32,6 +32,8 @@ impl Motion {
 
 pub struct Emulator {
     pos: [i32; 3],
+    /// origine virtuelle (`@0n`) : `@0P` compte à partir d'elle, comme la CPM 2018
+    virt: [i32; 3],
     initialised: bool,
     /// course de chaque axe en impulsions (min, max)
     travel: [(i32, i32); 3],
@@ -59,12 +61,13 @@ impl Default for Emulator {
 }
 
 impl Emulator {
-    /// Courses de la CPM 2018 à 40 imp/mm : X 200 mm, Y 175 mm, Z 90 mm vers le bas.
+    /// Courses de la CPM 2018 à 100 imp/mm : X 200 mm, Y 175 mm, Z 90 mm vers le bas.
     pub fn new() -> Self {
         Self {
             pos: [1234, 2345, -321],
+            virt: [0; 3],
             initialised: false,
-            travel: [(0, 8000), (0, 7000), (-3600, 0)],
+            travel: [(0, 20_000), (0, 17_500), (-9000, 0)],
             ref_speed: [1000; 3],
             outputs: BTreeMap::new(),
             inbuf: Vec::new(),
@@ -180,10 +183,22 @@ impl Emulator {
             'R' => self.reference(args),
             'A' => self.move_rel(args),
             'P' => {
-                let s = format!("0{}", encode_position(self.pos));
+                let counter = [0, 1, 2].map(|i: usize| self.pos[i] - self.virt[i]);
+                let s = format!("0{}", encode_position(counter));
                 self.reply(s.as_bytes());
             }
-            'n' | 'T' => self.reply(b"0"),
+            'n' => match args.parse::<u8>() {
+                Ok(mask) if (1..=7).contains(&mask) => {
+                    for i in 0..3 {
+                        if mask & (1 << i) != 0 {
+                            self.virt[i] = self.pos[i];
+                        }
+                    }
+                    self.reply(b"0");
+                }
+                _ => self.reply(b"3"),
+            },
+            'T' => self.reply(b"0"),
             'B' => match numbers(args) {
                 Some(v) if v.len() == 2 => {
                     self.outputs.insert(u32::try_from(v[0]).unwrap_or(0), u32::try_from(v[1]).unwrap_or(0));
@@ -222,6 +237,7 @@ impl Emulator {
             if mask & (1 << i) != 0 {
                 secs += f64::from(self.pos[i].unsigned_abs()) / f64::from(self.ref_speed[i]);
                 *slot = 0;
+                self.virt[i] = 0;
             }
         }
         self.start_motion(to, secs.max(0.3), b'0');
@@ -359,6 +375,10 @@ mod tests {
         assert_eq!(e.position(), [0, 0, 0]);
         assert_eq!(exchange(&mut e, b"@0A 40,4000,0,4000,0,4000,0,4000\r", 60), b"0");
         assert_eq!(exchange(&mut e, b"@0P\r", 20), b"0000028000000000000");
+        // origine virtuelle : le compteur repart de zéro, la machine ne bouge pas
+        assert_eq!(exchange(&mut e, b"@0n1\r", 20), b"0");
+        assert_eq!(exchange(&mut e, b"@0P\r", 20), b"0000000000000000000");
+        assert_eq!(e.position(), [40, 0, 0]);
         assert_eq!(exchange(&mut e, b"@0Q\r", 20), b"5");
         assert_eq!(exchange(&mut e, b"@0A 1,2\r", 20), b"7");
         assert_eq!(exchange(&mut e, b"@0B2,1\r", 20), b"0");

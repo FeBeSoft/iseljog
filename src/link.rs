@@ -72,14 +72,25 @@ pub enum Event {
         cmd: Command,
         result: Result<Reply, LinkError>,
     },
-    /// arrêt terminé ; `confirmed` : le contrôleur a répondu `F`
+    /// séquence d'arrêt terminée ; `moving` : un mouvement était en cours
     Stopped {
-        confirmed: bool,
-        used_break: bool,
+        how: StopHow,
+        moving: bool,
     },
     Closed(Option<String>),
     /// octets arrivés sans commande en cours (par exemple `9` à la mise sous tension)
     Unsolicited(Vec<u8>),
+}
+
+/// Façon dont l'arrêt s'est terminé.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopHow {
+    /// le contrôleur a répondu `F`
+    UserStop,
+    /// le contrôleur a répondu `0` : mouvement déjà terminé, ou aucun mouvement
+    Ack,
+    /// pas de réponse au 253 (ou réglage 255) : 255 envoyé
+    Break,
 }
 
 pub struct Link {
@@ -191,7 +202,7 @@ impl Worker {
                         return Ok(());
                     }
                 }
-                Ok(Request::Stop) => self.stop(None).map_err(|e| e.to_string())?,
+                Ok(Request::Stop) => self.stop(None, false).map_err(|e| e.to_string())?,
                 Ok(Request::Control(c)) => self.write(&[c.byte()]).map_err(|e| e.to_string())?,
                 Ok(Request::Config(c)) => self.config = c,
                 Ok(Request::Close) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -313,7 +324,7 @@ impl Worker {
                 break Outcome::Reply(r);
             }
             match self.rx.try_recv() {
-                Ok(Request::Stop) => match self.stop(Some(&mut parser)) {
+                Ok(Request::Stop) => match self.stop(Some(&mut parser), cmd.is_motion()) {
                     Ok(()) => break Outcome::Error(LinkError::Stopped),
                     Err(e) => break Outcome::Error(e),
                 },
@@ -372,9 +383,8 @@ impl Worker {
 
     /// Séquence d'arrêt : 253 et attente de `F` (500 ms), sinon repli sur 255 comme Galaad
     /// (FF CR, deux fois à 50 ms, puis 100 ms d'attente et vidage).
-    fn stop(&mut self, parser: Option<&mut ReplyParser>) -> Result<(), LinkError> {
-        let mut confirmed = false;
-        let mut used_break = false;
+    fn stop(&mut self, parser: Option<&mut ReplyParser>, moving: bool) -> Result<(), LinkError> {
+        let mut how = StopHow::Break;
         if self.config.stop == StopMode::Stop253 {
             self.log(Dir::Info, "arrêt : octet 253 (Stop)");
             self.write(&[ControlByte::Stop.byte()])?;
@@ -384,27 +394,28 @@ impl Worker {
                 _ => &mut local,
             };
             match self.wait(500, Some(p))? {
-                Some(Reply::Error(code)) if code.is_user_stop() => confirmed = true,
-                Some(Reply::Ok) => {
-                    self.log(Dir::Info, "le mouvement s'est terminé avant l'arrêt");
-                    confirmed = true;
-                }
+                Some(Reply::Error(code)) if code.is_user_stop() => how = StopHow::UserStop,
+                Some(Reply::Ok) => how = StopHow::Ack,
                 Some(other) => self.log(Dir::Warn, format!("réponse inattendue à l'arrêt : {other:?}")),
-                None => self.log(Dir::Warn, "pas de « F » après 253 : repli sur 255"),
+                None if moving => self.log(Dir::Warn, "pas de « F » après 253 : repli sur 255"),
+                None => self.log(Dir::Info, "aucune réponse à 253 (pas de mouvement en cours) : 255 par sécurité"),
             }
         }
-        if !confirmed {
-            used_break = true;
+        if how == StopHow::Break {
             self.log(Dir::Info, "arrêt : octet 255 (Break), séquence de Galaad");
             self.write(&[ControlByte::Break.byte(), CR])?;
             self.wait(50, None)?;
             self.write(&[ControlByte::Break.byte(), CR])?;
             self.wait(100, None)?;
             self.flush_rx();
+            // les CR de la séquence donnent des « 0 » : journalisés, mais pas signalés comme inattendus
+            if self.idle_rx.iter().all(|b| matches!(b, b'0' | b'F' | b'\r' | b'\n' | b' ')) {
+                self.idle_rx.clear();
+            }
         }
         // le « F » reçu passe dans le journal avant le compte rendu de l'arrêt
         self.flush_rx();
-        self.emit(Event::Stopped { confirmed, used_break });
+        self.emit(Event::Stopped { how, moving });
         Ok(())
     }
 }
@@ -474,11 +485,25 @@ mod tests {
         let (_, r, others) = wait_done(&link, 2000);
         assert_eq!(r, Err(LinkError::Stopped));
         let stopped = others.iter().find_map(|e| match e {
-            Event::Stopped { confirmed, used_break } => Some((*confirmed, *used_break)),
+            Event::Stopped { how, moving } => Some((*how, *moving)),
             _ => None,
         });
-        assert_eq!(stopped, Some((true, false)));
+        assert_eq!(stopped, Some((StopHow::UserStop, true)));
         assert!(others.iter().any(|e| matches!(e, Event::Log(en) if en.dir == Dir::Rx && en.bytes == b"F")));
+    }
+
+    #[test]
+    fn arret_au_repos() {
+        let link = Link::start(Box::new(Emulator::new()), cfg(), || {});
+        link.request(Request::Stop);
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        let mut stopped = None;
+        while Instant::now() < deadline && stopped.is_none() {
+            if let Ok(Event::Stopped { how, moving }) = link.events.recv_timeout(Duration::from_millis(20)) {
+                stopped = Some((how, moving));
+            }
+        }
+        assert_eq!(stopped, Some((StopHow::Break, false)));
     }
 
     #[test]

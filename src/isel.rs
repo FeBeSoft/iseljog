@@ -296,8 +296,11 @@ impl ErrorCode {
 
     /// `9` : sans commande en cours, la CPM 2018 l'envoie quand la commande numérique
     /// redevient prête (mise sous tension, réarmement) ; en réponse, Galaad le lit « hors tension ».
+    ///
+    /// `8` : commande numérique inactive, arrêt d'urgence désengagé mais POWER pas réappuyé
+    /// (essais du 08/12/2026 ; le sens Isel « commande à stocker » ne concerne aucune de nos trames).
     pub fn is_power(self) -> bool {
-        self.0 == b'9'
+        matches!(self.0, b'8' | b'9')
     }
 
     pub fn is_cover_open(self) -> bool {
@@ -633,6 +636,7 @@ mod tests {
         }
         assert!(ErrorCode(b'F').is_user_stop());
         assert!(ErrorCode(b'2').is_limit());
+        assert!(ErrorCode(b'8').is_power() && ErrorCode(b'9').is_power() && !ErrorCode(b'2').is_power());
         assert!(ErrorCode(b'H').is_cover_open());
         assert_eq!(ErrorCode(b'H').galaad_label(), Some("capot de sécurité ouvert"));
         assert_eq!(ErrorCode(b'Z').isel_label(), "code non documenté par Isel");

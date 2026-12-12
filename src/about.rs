@@ -7,14 +7,14 @@ use crate::a_propos::{self, Logiciel, Theme};
 use crate::widgets::{BG, BLUE, LINE, MUTED, PANEL2, TEXT, bold, mono};
 
 /// Étape de développement affichée avec le numéro de version.
-pub const STAGE: &str = "bêta 20261129";
+pub const STAGE: &str = "bêta 20261215";
 pub const NOM: &str = "Isel Jog";
 pub const COPYRIGHT: &str = "© 2026 Emmanuel Firre";
 pub const SITE: &str = "https://iseljog.fe-be.fr/";
 pub const CONTACT: &str = "iseljog@fe-be.fr";
 pub const GITHUB: &str = "https://github.com/FeBeSoft/iseljog";
 
-/// « v0.1.0 bêta 20261129 ».
+/// « v0.1.1 bêta 20261215 ».
 pub fn version_label() -> String {
     format!("v{} {STAGE}", env!("CARGO_PKG_VERSION"))
 }

@@ -10,8 +10,6 @@ use isel_jog::profile::{PortValue, Profile, SPINDLE_CANDIDATES, StopMode, data_d
 
 use crate::widgets::{BLUE, Icon, LINE, MUTED, NAV, OutlineButton, PANEL, PANEL2, TEXT, VIOLET, alpha, bold, regular, toggle};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,
@@ -300,11 +298,15 @@ impl Options {
                             ui.selectable_value(&mut self.draft.stop, StopMode::Break255, stop_name(StopMode::Break255));
                         });
                     });
-                    row(ui, "Butées logicielles", "Refuser tout pas qui sortirait de la course.", |ui| {
+                    row(ui, "Butées logicielles", "Refuser tout pas qui sortirait de la course. Aussi sur la fenêtre principale.", |ui| {
                         toggle(ui, &mut self.draft.soft_limits, true);
                     });
                     row(ui, "Vitesse de jog", "", |ui| {
-                        ui.add(egui::DragValue::new(&mut self.draft.jog_speed).speed(0.5).range(0.5..=50.0).suffix(" mm/s"));
+                        let max = self.draft.max_jog_speed.max(0.5);
+                        ui.add(egui::DragValue::new(&mut self.draft.jog_speed).speed(0.5).range(0.5..=max).suffix(" mm/s"));
+                    });
+                    row(ui, "Vitesse de jog maxi", "Haut du curseur de vitesse. Essayé sur la CPM 2018-TS jusqu'à 18 mm/s.", |ui| {
+                        ui.add(egui::DragValue::new(&mut self.draft.max_jog_speed).speed(0.5).range(1.0..=50.0).suffix(" mm/s"));
                     });
                 }
                 (Page::Machine, 2) => self.spindle(ui),
@@ -342,7 +344,7 @@ impl Options {
         });
         ui.add_space(10.0);
         ui.label(
-            RichText::new("40 imp./mm pour une vis de 10 mm, 100 pour une vis de 4 mm : à mesurer après le premier zéro machine (un pas de 10 mm doit déplacer de 10 mm).")
+            RichText::new("CPM 2018-TS : 100 imp./mm sur les trois axes (vis de 4 mm). 40 pour une vis de 10 mm. Pour régler d'après une mesure au réglet : bouton « Impulsions par mm » de la fenêtre principale.")
                 .size(12.5)
                 .color(MUTED),
         );
@@ -354,7 +356,7 @@ impl Options {
             .map(|(n, s, why)| format!("{n} : @0B{},{} / @0B{},{} ({why})", s.port, s.on, s.port, s.off))
             .chain(std::iter::once("Libre".to_owned()))
             .collect();
-        row(ui, "Sortie broche", "On ignore encore quel port commande la broche de la CPM : à confirmer avec Test E/S.", |ui| {
+        row(ui, "Sortie broche", "Port 2 sur la CPM 2018-TS. Autre machine : chercher avec Test E/S.", |ui| {
             egui::ComboBox::from_id_salt("opt-broche").width(340.0).selected_text(names.get(self.spindle_choice).cloned().unwrap_or_default()).show_ui(
                 ui,
                 |ui| {
