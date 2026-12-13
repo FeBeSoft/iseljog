@@ -328,17 +328,11 @@ impl Icon {
                 p.circle_filled(pt(12.0, 7.5), 1.2 * s, c);
             }
             Icon::Spindle => {
-                // fraise vue de dessus : 4 lèvres en spirale autour de l'axe
-                for i in 0..4 {
-                    let a = (i as f32 * 90.0).to_radians();
-                    let b = a + 0.9;
-                    line(&[
-                        (12.0 + 2.0 * a.cos(), 12.0 + 2.0 * a.sin()),
-                        (12.0 + 6.5 * (a + 0.35).cos(), 12.0 + 6.5 * (a + 0.35).sin()),
-                        (12.0 + 10.0 * b.cos(), 12.0 + 10.0 * b.sin()),
-                    ]);
-                }
-                p.circle_filled(pt(12.0, 12.0), 1.8 * s, c);
+                // broche vue de face : corps, fraise et ses goujures
+                line(&[(7.0, 2.0), (17.0, 2.0), (17.0, 9.0), (7.0, 9.0), (7.0, 2.0)]);
+                line(&[(9.5, 9.0), (9.5, 20.0), (12.0, 22.0), (14.5, 20.0), (14.5, 9.0)]);
+                line(&[(9.5, 14.5), (14.5, 11.5)]);
+                line(&[(9.5, 18.5), (14.5, 15.5)]);
             }
         }
     }

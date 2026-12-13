@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/statut-version%20test%200.1.0%20b%C3%AAta-orange" alt="Statut : version test 0.1.0 bêta">
+  <img src="https://img.shields.io/badge/statut-version%20test%200.1.1%20b%C3%AAta-orange" alt="Statut : version test 0.1.1 bêta">
   <img src="https://img.shields.io/badge/Rust-egui-blue" alt="Rust / egui">
   <img src="https://img.shields.io/badge/licence-GPL--3.0-green" alt="GPL-3.0">
 </p>
@@ -65,6 +65,32 @@ Isel Jog écoute le port série et enregistre tout ce qui y passe (voir « Fichi
 autre machine, ou si quelque chose ne se passe pas comme prévu, envoyez le fichier de trames
 de la séance à <iseljog@fe-be.fr>, avec le modèle de la machine et ce qu'elle a fait : c'est ce
 qui permet de faire progresser le logiciel. Rien n'est envoyé automatiquement.
+
+### Testeurs recherchés : capteur de porte et clé / Testers wanted: door sensor and key switch
+
+Sur la CPM 2018-TS qui sert au développement, le capteur de porte a été shunté et la clé
+AUTO / TEST manque. Isel Jog ne peut donc pas encore être vérifié sur ces deux points. Si votre
+machine a son capteur de porte et sa clé, cet essai de quelques minutes nous aiderait beaucoup.
+Il se fait sans déplacement, outil retiré, broche arrêtée :
+
+1. Dans Isel Jog : « Connecter », puis « Initialiser ».
+2. « Test E/S », partie « Entrées » : port 0, activer la lecture « cyclique ».
+3. Porte fermée 5 secondes, ouverte 5 secondes, refermée.
+4. Clé sur AUTO 5 secondes, sur TEST 5 secondes, puis de nouveau sur AUTO.
+5. Fermer Isel Jog et envoyer le fichier le plus récent de `%APPDATA%\FeBe\IselJog\trames` à
+   <iseljog@fe-be.fr>, avec le modèle de la machine et l'ordre de vos gestes.
+
+Ne shuntez aucune sécurité pour faire cet essai, et ne maintenez jamais STOP à la mise sous
+tension avec la clé sur TEST : cette combinaison efface la mémoire du contrôleur.
+
+*On our development CPM 2018-TS the door sensor has been bypassed and the AUTO / TEST key is
+missing, so these two inputs are still untested. If your machine has both, please help (no axis
+movement, tool removed, spindle off): click « Connecter », « Initialiser », then « Test E/S »; under
+« Entrées » choose port 0 and turn on « cyclique ». Keep the door closed for 5 s, open it for 5 s,
+close it, then turn the key AUTO, TEST, AUTO, 5 s each. Close Isel Jog and email the latest file
+from `%APPDATA%\FeBe\IselJog\trames` to <iseljog@fe-be.fr> with your machine model and the order of
+your actions. Do not bypass any safety device, and never hold STOP while powering on with the key
+on TEST: it erases the controller memory.*
 
 ## Câble série : brochage Isel
 
