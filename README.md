@@ -40,6 +40,7 @@ The interface is in French.*
 Outil de la suite MakerCraft (FeBe), Rust + egui, licence GPL-3.0-or-later.
 
 - Site et téléchargements : <https://iseljog.fe-be.fr>
+- Auteur / Author : FIRRE Emmanuel (FeBe, [@FeBeSoft](https://github.com/FeBeSoft))
 - Contact : <iseljog@fe-be.fr>
 - Soutien / Support : [Patreon FeBeSoft](https://www.patreon.com/c/FeBeSoft) (le logiciel est
   et restera gratuit / the software is and will remain free)
